@@ -363,6 +363,10 @@ const CASES = [
   const weeks = all.slice(0, 30).map((x, i) => ({ ...x, t: utc(2024, 1, 1) + i * 7 * D }));
   ok(I.calculateSegmented('sma', weeks, { period: 3 }, '1w').sma.slice(2).every(x => x !== null), 'segmented: weekly steps are not gaps');
   ok(I.calculateSegmented('sma', all.slice(0, 30), { period: 3 }, '1w').sma.every(x => x === null), 'segmented: daily steps on a weekly interval are all gaps');
+  const months = all.slice(0, 30).map((x, i) => ({ ...x, t: utc(2023 + Math.floor(i / 12), (i % 12) + 1, 1) }));
+  ok(I.calculateSegmented('sma', months, { period: 3 }, '1M').sma.slice(2).every(x => x !== null), 'segmented: calendar months (28–31 days) are not gaps');
+  const skip = [...months.slice(0, 10), ...months.slice(11)];
+  eq(I.calculateSegmented('sma', skip, { period: 3 }, '1M').sma.slice(10, 12), [null, null], 'segmented: a missing month is a gap');
   throws(() => I.calculateSegmented('sma', all, { period: 0 }, '1d'), 'segmented: settings validated');
 }
 
@@ -404,6 +408,7 @@ const CASES = [
 
   eq([I.annualizationFactor('1d'), I.annualizationFactor('1h')], [365, 8760], 'annualization: 1d 365, 1h 8760');
   ok(near(I.annualizationFactor('1w'), 365 / 7), 'annualization: 1w 52.142857…');
+  eq([I.annualizationFactor('1M'), I.annualizationFactor('1Y')], [12, 1], 'annualization: 1M 12, 1Y 1');
   const flatBands = I.get('bollinger').calculate(fromCloses(new Array(25).fill(50000)), {});
   ok(flatBands.percentB.every(x => x === null) && flatBands.bandWidth[19] === 0, 'Bollinger %B null when the bands coincide');
 }

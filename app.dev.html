@@ -2349,13 +2349,16 @@ const rangeCutoff = (range, custom) => {
 
 // ─── Market: Candles ─────────────────────────────────────────────────────────
 // The candle model { t, o, h, l, c, v } — t is the bucket start in UTC seconds, a candle covers
-// [t, t + intervalSeconds), v may be null — plus the interval table, row normalization,
+// [t, bucketEnd(t)), v may be null — plus the interval table, row normalization,
 // validation, UTC bucketing, aggregation, gap detection, range/interval rules and request
 // paging. Pure: no I/O, no clock (callers pass nowSec), and nothing here knows about
 // transactions. Spec: docs/market-data.md §1–2, §5–12. Everything is reached through this one
 // name so the flat helper scope gains nothing else.
 const Candles = (() => {
   // `native` is the Coinbase mapping; a derived interval is only ever built from a smaller one.
+  // `calendar` intervals (1M, 1Y) are UTC calendar months and years, so their length varies:
+  // `seconds` is only their average (the Gregorian 365.2425-day year), used for ordering, caps
+  // and ratios. Where a bucket ends always comes from bucketEnd, never from t + seconds.
   const INTERVALS = Object.freeze({
     '1m':  Object.freeze({ seconds: 60,     native: true  }),
     '5m':  Object.freeze({ seconds: 300,    native: true  }),
@@ -2365,6 +2368,8 @@ const Candles = (() => {
     '4h':  Object.freeze({ seconds: 14400,  native: false, from: '1h'  }),
     '1d':  Object.freeze({ seconds: 86400,  native: true  }),
     '1w':  Object.freeze({ seconds: 604800, native: false, from: '1d'  }),
+    '1M':  Object.freeze({ seconds: 2629746,  native: false, from: '1d', calendar: 'month' }),
+    '1Y':  Object.freeze({ seconds: 31556952, native: false, from: '1d', calendar: 'year'  }),
   });
   const INTERVAL_KEYS = Object.freeze(Object.keys(INTERVALS)); // ascending by seconds
   const RANGES = Object.freeze(['1D','1W','1M','3M','6M','YTD','1Y','3Y','5Y','ALL']);
@@ -2403,12 +2408,29 @@ const Candles = (() => {
   };
 
   // ── UTC buckets ──
+  const isCalendar = interval => !!spec(interval).calendar;
   const bucketStart = (tSec, interval) => {
-    const s = spec(interval).seconds;
+    const sp = spec(interval);
+    if(sp.calendar) {
+      const d = new Date(tSec * 1000);
+      return Date.UTC(d.getUTCFullYear(), sp.calendar === 'month' ? d.getUTCMonth() : 0, 1) / 1000;
+    }
+    const s = sp.seconds;
     return interval === '1w' ? tSec - mod(tSec - WEEK_ANCHOR_SEC, s) : tSec - mod(tSec, s);
   };
+  // Exclusive end of the bucket holding tSec: the next bucket's start.
+  const bucketEnd = (tSec, interval) => {
+    const sp = spec(interval);
+    if(sp.calendar) {
+      const d = new Date(bucketStart(tSec, interval) * 1000);
+      return sp.calendar === 'month'
+        ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 1000
+        : Date.UTC(d.getUTCFullYear() + 1, 0, 1) / 1000;
+    }
+    return bucketStart(tSec, interval) + sp.seconds;
+  };
   // Complete when the bucket has ended; otherwise it is the forming candle.
-  const isComplete = (tSec, interval, nowSec) => tSec + spec(interval).seconds <= nowSec;
+  const isComplete = (tSec, interval, nowSec) => bucketEnd(tSec, interval) <= nowSec;
 
   // ── Normalization (§5): one raw provider row → { candle } or { reason } ──
   const normalizeRow = (row, interval, order = ROW_ORDER) => {
@@ -2487,9 +2509,12 @@ const Candles = (() => {
   const aggregate = (candles, targetInterval, sourceInterval, { nowSec = null } = {}) => {
     const ts = spec(targetInterval).seconds, ss = spec(sourceInterval).seconds;
     if(ts <= ss) throw new Error(`Candles.aggregate: cannot build ${targetInterval} from ${sourceInterval}; the target must be larger`);
-    if(ts % ss !== 0) throw new Error(`Candles.aggregate: ${targetInterval} is not a whole multiple of ${sourceInterval}`);
+    // A calendar month or year is a whole number of UTC days, so 1d (or anything dividing it)
+    // fills it exactly; fixed intervals must be whole multiples.
+    if(isCalendar(targetInterval) ? DAY_SEC % ss !== 0 : ts % ss !== 0) throw new Error(`Candles.aggregate: ${targetInterval} is not a whole multiple of ${sourceInterval}`);
     const expected = b => {
-      const until = nowSec == null ? b + ts : Math.min(b + ts, nowSec);
+      const end = bucketEnd(b, targetInterval);
+      const until = nowSec == null ? end : Math.min(end, nowSec);
       return until <= b ? 0 : Math.ceil((until - b) / ss);
     };
     const out = [];
@@ -2530,17 +2555,18 @@ const Candles = (() => {
     let lo = Infinity, hi = -Infinity;
     for(const t of present) { if(t < lo) lo = t; if(t > hi) hi = t; }
     if(fromSec == null) fromSec = list.length ? lo : null;
-    if(toSec == null) toSec = list.length ? hi + s : null;
+    if(toSec == null) toSec = list.length ? bucketEnd(hi, interval) : null;
     if(fromSec == null || toSec == null || !(toSec > fromSec)) return [];
     const first = bucketStart(fromSec, interval);
     if((toSec - first) / s > MAX_STEPS) throw new RangeError('Candles.findGaps: window too large for this interval');
     const gaps = [];
     let run = null;
-    for(let t = first; t < toSec; t += s) {
+    for(let t = first, end; t < toSec; t = end) {
+      end = bucketEnd(t, interval);
       if(present.has(t)) { run = null; continue; }
       const kind = isFetched && !isFetched(t) ? 'not_fetched' : 'provider';
-      if(run && run.kind === kind) { run.toSec = t + s; run.missing++; }
-      else { run = { fromSec: t, toSec: t + s, missing: 1, kind }; gaps.push(run); }
+      if(run && run.kind === kind) { run.toSec = end; run.missing++; }
+      else { run = { fromSec: t, toSec: end, missing: 1, kind }; gaps.push(run); }
     }
     return gaps;
   };
@@ -2572,17 +2598,26 @@ const Candles = (() => {
     }
     return DEFAULT_INTERVAL[range];
   };
+  // Whether one candle of the interval is shorter than [startSec, nowSec). A calendar interval
+  // is measured in calendar units: one month (year) on from the start must land before now, so
+  // the 1M range never offers 1M candles however long that month is, nor 1Y the 1Y range.
+  const shorterThanRange = (interval, startSec, nowSec) => {
+    const sp = spec(interval);
+    if(sp.calendar) return monthsBack(startSec, sp.calendar === 'month' ? -1 : -12) < nowSec;
+    return sp.seconds < nowSec - startSec;
+  };
   // Intervals offered for a range, ascending. Each must be shorter than the range and pass both
   // caps; '1d' is exempt from the caps (not from the shorter-than-the-range rule) because full
   // daily history is needed anyway. ALL before its earliest candle is known offers only '1d'
-  // and '1w', the two intervals that full daily history serves.
+  // and the intervals built from it, which full daily history serves.
   const allowedIntervals = (range, nowSec, earliestSec = null) => {
     const start = rangeStart(range, nowSec, earliestSec);
-    if(start === null) return ['1d', '1w'];
-    const rangeSec = checkNow(nowSec) - start;
+    if(start === null) return INTERVAL_KEYS.filter(iv => iv === '1d' || INTERVALS[iv].from === '1d');
+    const now = checkNow(nowSec);
+    const rangeSec = now - start;
     return INTERVAL_KEYS.filter(iv => {
       const sp = INTERVALS[iv];
-      if(!(sp.seconds < rangeSec)) return false;
+      if(!shorterThanRange(iv, start, now)) return false;
       if(iv === '1d') return true;
       const nativeSec = sp.native ? sp.seconds : INTERVALS[sp.from].seconds;
       return Math.ceil(rangeSec / sp.seconds) <= MAX_VIEW_CANDLES
@@ -2630,10 +2665,10 @@ const Candles = (() => {
   return Object.freeze({
     INTERVALS, INTERVAL_KEYS, RANGES, DEFAULT_INTERVAL, MAX_VIEW_CANDLES, MAX_NATIVE_CANDLES,
     REJECT_LIMIT, ROW_ORDER,
-    intervalSeconds, bucketStart, isComplete,
+    intervalSeconds, isCalendar, bucketStart, bucketEnd, isComplete,
     normalizeRow, validate, parseRows,
     aggregate, findGaps,
-    rangeStart, defaultInterval, allowedIntervals, resolveInterval,
+    rangeStart, defaultInterval, shorterThanRange, allowedIntervals, resolveInterval,
     pageSpan, pageIndex, pageBounds, pagesFor,
   });
 })();
@@ -2849,8 +2884,7 @@ const MarketData = (() => {
     const fetchPage = async (interval, page, signal) => {
       const got = await withRetry(s => provider.getCandles({ interval, startSec: page.startSec, endSec: page.endSec, signal: s }), signal);
       const fetchedAt = nowSec();
-      const s = Candles.intervalSeconds(interval);
-      const completed = got.filter(c => c.t + s <= fetchedAt);
+      const completed = got.filter(c => Candles.isComplete(c.t, interval, fetchedAt));
       if(completed.length) await st.putCandles({ ...base, interval, candles: completed });
       const record = { ...base, interval, pageIndex: page.index, fetchedAt, complete: page.endSec <= fetchedAt };
       await st.putCoverage(record);
@@ -3282,8 +3316,13 @@ const Indicators = (() => {
     },
   });
 
-  // Intervals per 365-day year (§10): 365 for 1d, 8760 for 1h, 52.142857… for 1w.
-  const annualizationFactor = interval => 365 * DAY_SEC / Candles.intervalSeconds(interval);
+  // Intervals per 365-day year (§10): 365 for 1d, 8760 for 1h, 52.142857… for 1w; a calendar
+  // interval counts its own units, 12 for 1M and 1 for 1Y.
+  const annualizationFactor = interval => {
+    const cal = Candles.INTERVALS[interval]?.calendar;
+    if(cal) return cal === 'month' ? 12 : 1;
+    return 365 * DAY_SEC / Candles.intervalSeconds(interval);
+  };
 
   const volatility = define({
     id: 'volatility', name: 'Historical Volatility', category: 'VOLATILITY', placement: 'pane',
@@ -3332,7 +3371,6 @@ const Indicators = (() => {
   const calculateSegmented = (defOrId, candles, settings, interval) => {
     const def = typeof defOrId === 'string' ? get(defOrId) : defOrId;
     const s = def.validate(settings);
-    const step = Candles.intervalSeconds(interval);
     const xs = list(candles);
     const out = Object.fromEntries(def.series.map(k => [k, []]));
     const run = (a, b) => {
@@ -3346,7 +3384,7 @@ const Indicators = (() => {
         run(start, i);
         for(const k of def.series) out[k].push(null);
         start = i + 1;
-      } else if(i > start && xs[i].t - xs[i - 1].t !== step) {
+      } else if(i > start && xs[i].t !== Candles.bucketEnd(xs[i - 1].t, interval)) {
         run(start, i);
         start = i;
       }
@@ -3932,10 +3970,9 @@ const PersonalMarket = (() => {
     return lo ? history[lo - 1].sats : 0;
   };
   // Resampled to candle buckets: the value at bucket t is the balance after the last transaction
-  // with tSec < t + interval (the bucket's end).
+  // with tSec before the bucket's end.
   const balanceAtBuckets = (history, bucketTimes, interval) => {
-    const s = Candles.intervalSeconds(interval);
-    return (Array.isArray(bucketTimes) ? bucketTimes : []).map(t => ({ t, sats: balanceBefore(history, t + s) }));
+    return (Array.isArray(bucketTimes) ? bucketTimes : []).map(t => ({ t, sats: balanceBefore(history, Candles.bucketEnd(t, interval)) }));
   };
 
   // ── Average Acquisition Price (§7) ──
@@ -4036,21 +4073,29 @@ const PersonalMarket = (() => {
   // `price` is the member's resolved price when the marker holds exactly one row (for exact-price
   // placement), else null. A date-only row on an intraday chart attaches to the first candle of
   // its UTC day. When more than maxMarkers fall in [fromSec, toSec), the bucket widens to k × the
-  // interval, k doubling until they fit; widened buckets stay aligned to the interval's grid.
+  // interval, k doubling until they fit; widened buckets stay aligned to the interval's grid (for
+  // 1M and 1Y, to whole multiples of k months or years counted from year 0).
   const aggregateMarkers = (rows, { interval = '1d', filters = null, maxMarkers = DEFAULT_MAX_MARKERS, fromSec = null, toSec = null } = {}) => {
     const s = Candles.intervalSeconds(interval);
-    const anchor = Candles.bucketStart(0, interval);
+    const cal = Candles.INTERVALS[interval]?.calendar;
+    const anchor = cal ? 0 : Candles.bucketStart(0, interval);
+    const widen = (b, k) => {
+      if(!cal) { const span = k * s; return b - (((b - anchor) % span) + span) % span; }
+      const d = new Date(b * 1000);
+      const u = cal === 'month' ? d.getUTCFullYear() * 12 + d.getUTCMonth() : d.getUTCFullYear();
+      const w = u - (u % k);
+      return cal === 'month' ? Date.UTC(Math.floor(w / 12), w % 12, 1) / 1000 : Date.UTC(w, 0, 1) / 1000;
+    };
     const cap = Number.isInteger(maxMarkers) && maxMarkers > 0 ? maxMarkers : DEFAULT_MAX_MARKERS;
     const lo = isFiniteNum(fromSec) ? fromSec : -Infinity, hi = isFiniteNum(toSec) ? toSec : Infinity;
     const placed = applyFilters(rows, filters).map(r => {
       const at = r.dateOnly && s < DAY ? dayStart(r.tSec) : r.tSec;
       return { r, b: Candles.bucketStart(at, interval) };
-    }).filter(x => x.b + s > lo && x.b < hi);
+    }).filter(x => Candles.bucketEnd(x.b, interval) > lo && x.b < hi);
     const build = k => {
-      const span = k * s;
       const byKey = new Map();
       for(const { r, b } of placed) {
-        const t = k === 1 ? b : b - (((b - anchor) % span) + span) % span;
+        const t = k === 1 ? b : widen(b, k);
         const group = MARKER_GROUP[r.category];
         const key = t + '|' + group;
         let m = byKey.get(key);
@@ -6534,14 +6579,17 @@ const getMarketService = () => marketServicePromise || (marketServicePromise = M
 const MARKET_RANGE_NAMES = { '1D':'1 day', '1W':'1 week', '1M':'1 month', '3M':'3 months', '6M':'6 months',
   'YTD':'year to date', '1Y':'1 year', '3Y':'3 years', '5Y':'5 years', 'ALL':'all available history' };
 const MARKET_INTERVAL_NAMES = { '1m':'1-minute', '5m':'5-minute', '15m':'15-minute', '30m':'30-minute',
-  '1h':'hourly', '4h':'4-hour', '1d':'daily', '1w':'weekly' };
+  '1h':'hourly', '4h':'4-hour', '1d':'daily', '1w':'weekly', '1M':'monthly', '1Y':'yearly' };
 // A phone held sideways: short and not wide (the largest phones are about 930 × 430 in
 // landscape). A desktop window is rarely this short, and if it is the overlay can be closed.
 const MKT_PHONE_LANDSCAPE = '(orientation: landscape) and (max-height: 500px) and (max-width: 960px)';
 const mktPad = n => String(n).padStart(2, '0');
 const mktDay = tSec => { const d = new Date(tSec * 1000); return `${mktPad(d.getUTCMonth()+1)}/${mktPad(d.getUTCDate())}/${d.getUTCFullYear()}`; };
-// Candle time in UTC: the bucket's day, week or start time.
+// Candle time in UTC: the bucket's year, month, week, day or start time.
+const MKT_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const mktCandleWhen = (tSec, interval) => {
+  if(interval === '1Y') return `${new Date(tSec * 1000).getUTCFullYear()} (UTC)`;
+  if(interval === '1M') { const d = new Date(tSec * 1000); return `${MKT_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()} (UTC)`; }
   if(interval === '1w') return `Week of ${mktDay(tSec)} (UTC)`;
   if(interval === '1d') return `${mktDay(tSec)} (UTC day)`;
   const d = new Date(tSec * 1000);
@@ -6990,15 +7038,17 @@ function MarketSummaryView({ s, rangeName, interval }) {
     </div>
   );
   const usd = v => v == null ? '—' : fmtUSD(v);
-  const on = t => t == null ? null : (interval === '1d' || interval === '1w' ? `on ${mktDay(t)}` : `at ${mktCandleWhen(t, interval)}`);
+  const on = t => t == null ? null : (interval === '1d' || interval === '1w' || Candles.isCalendar(interval) ? `on ${mktDay(t)}` : `at ${mktCandleWhen(t, interval)}`);
+  // A range high or low is known only to its candle: for a month or year candle, name the period.
+  const onCandle = t => t != null && Candles.isCalendar(interval) ? `in ${mktCandleWhen(t, interval)}` : on(t);
   const loadingHigh = s.labels.loading;
   return (
     <section className="mkt-summary" aria-labelledby="mkt-summary-title" data-market-summary="1">
       <h2 id="mkt-summary-title" className="mkt-summary-title">Market summary</h2>
       <dl className="mkt-stats">
         {item('rangeReturn', `Return · ${rangeName}`, s.rangeReturn, mktPct(s.rangeReturn), null, 'Last close of the candles shown over the open of the first one.')}
-        {item('rangeHigh', `Range high`, s.rangeHigh, usd(s.rangeHigh), on(s.rangeHighT))}
-        {item('rangeLow', `Range low`, s.rangeLow, usd(s.rangeLow), on(s.rangeLowT))}
+        {item('rangeHigh', `Range high`, s.rangeHigh, usd(s.rangeHigh), onCandle(s.rangeHighT))}
+        {item('rangeLow', `Range low`, s.rangeLow, usd(s.rangeLow), onCandle(s.rangeLowT))}
         {item('high52', '52-week high', s.high52, usd(s.high52), null, 'Highest daily high over the last 365 days, including today.')}
         {item('low52', '52-week low', s.low52, usd(s.low52))}
         {item('high', loadingHigh ? (Indicators.ATH_SEED_VERIFIED ? 'All-Time High' : 'High since …') : s.labels.summaryHigh, s.high,
@@ -7620,7 +7670,7 @@ function MarketView({ theme, btcPrice, priceUpdatedAt, storedPrefs = null, onPre
     const fi = view.formingIndex;
     if(fi < 0 || !(btcPrice > 0) || !priceUpdatedAt || priceUpdatedAt <= view.loadedAt) return view.candles;
     const f = view.candles[fi], at = priceUpdatedAt / 1000;
-    if(at < f.t || at >= f.t + Candles.intervalSeconds(view.interval)) return view.candles;
+    if(at < f.t || at >= Candles.bucketEnd(f.t, view.interval)) return view.candles;
     const out = view.candles.slice();
     out[fi] = { ...f, c: btcPrice, h: Math.max(f.h, btcPrice), l: Math.min(f.l, btcPrice) };
     return out;
@@ -7722,7 +7772,7 @@ function MarketView({ theme, btcPrice, priceUpdatedAt, storedPrefs = null, onPre
   const txFilters = useMemo(() => ({ purchases: personal.purchases, sales: personal.sales, rewards: personal.rewards, transfers: personal.transfers, wallets: scope }),
     [personal.purchases, personal.sales, personal.rewards, personal.transfers, scope]);
   const firstT = display?.length ? display[0].t : null;
-  const endT = display?.length && viewInterval ? display[display.length - 1].t + Candles.intervalSeconds(viewInterval) : null;
+  const endT = display?.length && viewInterval ? Candles.bucketEnd(display[display.length - 1].t, viewInterval) : null;
   // One marker per (candle, group), widened past 300 on screen. A marker on a bucket that has no
   // candle (a provider gap, or a widened bucket starting before the first candle) moves to the
   // next candle; the adapter only draws on bars.
@@ -7767,10 +7817,10 @@ function MarketView({ theme, btcPrice, priceUpdatedAt, storedPrefs = null, onPre
       // The running average after every acquisition before the bucket's end: it steps only at
       // acquisitions, and is absent before the first one.
       const series = PersonalMarket.avgAcquisitionSeries(txList, { candlesDaily: daily, nowSec: Math.floor(Date.now() / 1000), wallets: scope });
-      const s = Candles.intervalSeconds(view.interval);
       let j = 0, cur = null;
       pts = display.map(c => {
-        while(j < series.length && series[j].tSec < c.t + s) cur = series[j++].price;
+        const end = Candles.bucketEnd(c.t, view.interval);
+        while(j < series.length && series[j].tSec < end) cur = series[j++].price;
         return { t: c.t, v: cur };
       });
     }
@@ -7880,7 +7930,7 @@ function MarketView({ theme, btcPrice, priceUpdatedAt, storedPrefs = null, onPre
   useEffect(() => {
     if(!view || view.formingIndex < 0 || loading) return;
     const f = view.candles[view.formingIndex];
-    if(Date.now() / 1000 >= f.t + Candles.intervalSeconds(view.interval) && Date.now() - view.loadedAt > 5000) refreshView();
+    if(Candles.isComplete(f.t, view.interval, Date.now() / 1000) && Date.now() - view.loadedAt > 5000) refreshView();
   }, [tick, priceUpdatedAt, view, loading, refreshView]);
 
   useEffect(() => {
@@ -8011,7 +8061,7 @@ function MarketView({ theme, btcPrice, priceUpdatedAt, storedPrefs = null, onPre
   // ── derived status ──
   const sec = Candles.intervalSeconds(view?.interval || interval);
   const lastDone = view && display?.length ? display[view.formingIndex >= 0 ? view.formingIndex - 1 : display.length - 1] : null;
-  const candlesStale = !!lastDone && nowSec - (lastDone.t + sec) > 2 * sec;
+  const candlesStale = !!lastDone && nowSec - Candles.bucketEnd(lastDone.t, view?.interval || interval) > 2 * sec;
   const priceAge = priceUpdatedAt ? nowMs - priceUpdatedAt : null;
   const priceStale = priceAge == null || priceAge > 180000;
   const statsStale = !!stats && nowMs - stats.at * 1000 > 300000;
@@ -8045,8 +8095,8 @@ function MarketView({ theme, btcPrice, priceUpdatedAt, storedPrefs = null, onPre
   const intervalOptions = Candles.INTERVAL_KEYS.map(iv => {
     if(allowed.includes(iv)) return { value: iv, label: iv };
     const start = Candles.rangeStart(range, nowSec, earliestSec);
-    const tooLong = start != null && Candles.intervalSeconds(iv) >= nowSec - start;
-    return { value: iv, label: iv, disabled: true, title: start == null ? 'Daily or weekly until full history has loaded'
+    const tooLong = start != null && !Candles.shorterThanRange(iv, start, nowSec);
+    return { value: iv, label: iv, disabled: true, title: start == null ? 'Daily or longer until full history has loaded'
       : tooLong ? 'Longer than the range' : 'Too many candles for this range' };
   });
 

@@ -343,7 +343,8 @@ untracked wallets".
    member's resolved price when `count` is 1 (for exact-price placement), else `null`.
 4. If the number of markers in the visible range exceeds `maxMarkers` (default 300), re-key
    with a bucket of `k ×` the interval, doubling `k` until it fits. Widened buckets stay on the
-   interval's grid (Monday-anchored for `1w`), so every marker time is a candle time.
+   interval's grid (Monday-anchored for `1w`; for `1M` and `1Y`, whole multiples of k months or
+   years), so every marker time is a candle time.
 
 Because the key uses the displayed interval, zooming in (a smaller interval) separates markers
 and zooming out merges them.

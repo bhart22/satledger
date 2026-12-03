@@ -436,6 +436,12 @@ const HISTORY = deepFreeze([
   ok(capped.every(m => C.bucketStart(m.t, '1d') === m.t), 'coarse markers sit on daily candle times');
   const weekly = PM.aggregateMarkers(many, { interval: '1w', maxMarkers: 5 });
   ok(weekly.length <= 5 && weekly.every(m => C.bucketStart(m.t, '1w') === m.t), 'weekly coarsening stays on Monday candle times');
+  const monthly = PM.aggregateMarkers(many, { interval: '1M' });
+  eq(monthly.map(m => [m.t, m.count]), [[utc(2024, 1, 1), 31], [utc(2024, 2, 1), 29], [utc(2024, 3, 1), 31], [utc(2024, 4, 1), 9]], 'monthly markers per calendar month');
+  const monthlyCapped = PM.aggregateMarkers(many, { interval: '1M', maxMarkers: 2 });
+  eq(monthlyCapped.map(m => [m.t, m.count]), [[utc(2024, 1, 1), 60], [utc(2024, 3, 1), 40]], 'monthly coarsening widens to 2-month buckets on month starts');
+  eq(PM.aggregateMarkers(many, { interval: '1Y' }).map(m => [m.t, m.count]), [[utc(2024, 1, 1), 100]], 'yearly markers');
+  eq(PM.balanceAtBuckets([{ tSec: utc(2024, 2, 29, 23), sats: 5 }], [utc(2024, 2, 1)], '1M'), [{ t: utc(2024, 2, 1), sats: 5 }], 'balance at a month bucket counts its last day');
   const tiny = PM.aggregateMarkers(rowsOf(HISTORY), { interval: '1h', filters: { transfers: true }, maxMarkers: 1 });
   ok(tiny.length >= 1 && tiny.length <= 4, `an unreachable cap still terminates (${tiny.length} markers)`);
 }

@@ -20,8 +20,9 @@ There are no remaining [verify] items.
 ```
 
 - UTC everywhere. No local-time or session logic; Bitcoin trades continuously.
-- A candle covers `[t, t + intervalSeconds)`.
-- A candle is **complete** when `t + intervalSeconds <= now`. Otherwise it is **forming**.
+- A candle covers `[t, bucketEnd(t))`, which is `[t, t + intervalSeconds)` for every interval
+  except the calendar ones (§2).
+- A candle is **complete** when `bucketEnd(t) <= now`. Otherwise it is **forming**.
 
 ## 2. Intervals
 
@@ -35,8 +36,18 @@ Candles.INTERVALS = {
   '4h':  { seconds: 14400,  native: false, from: '1h'  },
   '1d':  { seconds: 86400,  native: true  },
   '1w':  { seconds: 604800, native: false, from: '1d'  },
+  '1M':  { seconds: 2629746,  native: false, from: '1d', calendar: 'month' },
+  '1Y':  { seconds: 31556952, native: false, from: '1d', calendar: 'year'  },
 };
 ```
+
+- `1M` and `1Y` are **calendar** intervals: UTC calendar months and years, 28–31 and 365–366 days
+  long. Their `seconds` is the Gregorian average (365.2425 days a year), used only for ordering,
+  the caps (§10) and ratios. Where a calendar candle ends always comes from
+  `Candles.bucketEnd(t, interval)`, never from `t + seconds`; every caller uses `bucketEnd` (or
+  `isComplete`) for a candle's end, so one rule covers all intervals.
+- `1M` (month) and `1m` (minute) are different keys. Intervals are case-sensitive everywhere,
+  including the URL. Ranges are not: `range=1m` is the 1-month range (§9).
 
 - `native` is per provider; the table above is the Coinbase mapping. The provider reports its
   native set through `getAvailableIntervals()` and the service derives the rest.
@@ -233,7 +244,7 @@ constant.
 - `ALL` means `[earliestSec for '1d', now)`. Until discovery completes, `ALL` shows what is
   loaded with a "loading history" state.
 - Intraday intervals have no earliest-candle discovery. No range offers an intraday interval
-  without a bounded start (`ALL` offers only `1d` and `1w`, §9), and walking back from today to
+  without a bounded start (`ALL` offers only `1d` and what is built from it, §9), and walking back from today to
   2015 a 300-candle page at a time would take tens of thousands of requests. If one is ever
   needed it must start from `hintSec`, not from now. `service.backfill()` is daily only.
 - Swapping provider changes `ALL` automatically; nothing else in the app refers to the date.
@@ -257,8 +268,11 @@ Default interval per range:
 | 3M | 4h | 5Y | 1d |
 | 6M | 1d | ALL | 1w |
 
-An interval is offered for a range only if it passes both caps (§10) and
-`intervalSeconds < rangeSeconds`. `Candles.allowedIntervals(range, now, earliestSec)` returns the
+An interval is offered for a range only if it passes both caps (§10) and is shorter than the
+range: `intervalSeconds < rangeSeconds`, or for a calendar interval, one calendar month (year)
+after the range start is still before now (`Candles.shorterThanRange`). So `1M` is offered from
+`3M` up (and on `YTD` from 1 February), and `1Y` on `3Y`, `5Y` and `ALL`; the `1M` and `1Y` ranges
+never offer the interval of the same name. `Candles.allowedIntervals(range, now, earliestSec)` returns the
 list; the UI disables the rest with a short reason. If a stored or URL-supplied interval is not
 allowed for the range, the range default is used. `Candles.resolveInterval(range, requested, now,
 earliestSec)` applies this; if the default itself is not allowed (only possible for `YTD` in the
@@ -266,7 +280,7 @@ first hours of 1 January) it returns the largest allowed interval below the defa
 
 All `Candles` functions take `now` as UTC seconds from the caller; nothing reads a clock. Before
 the earliest candle is discovered, `rangeStart('ALL', …)` returns `null` and
-`allowedIntervals('ALL', …)` returns `['1d', '1w']`.
+`allowedIntervals('ALL', …)` returns `['1d', '1w', '1M', '1Y']`: `1d` and the intervals built from it.
 
 When the user changes range, the interval switches to the new range's default unless the
 current interval is allowed and was chosen explicitly for that range in this session.
@@ -294,7 +308,8 @@ displayed — not allowed.
 
 `Candles.bucketStart(tSec, interval)`:
 
-- All intervals except `1w`: `tSec - (tSec % intervalSeconds)`.
+- All intervals except `1w`, `1M` and `1Y`: `tSec - (tSec % intervalSeconds)`.
+- `1M`: 00:00:00 UTC on the 1st of the month. `1Y`: 00:00:00 UTC on 1 January.
 - `1w`: weeks start **Monday 00:00:00 UTC**. The Unix epoch was a Thursday, so
   `weekStart = tSec - ((tSec - 345600) mod 604800)` using a non-negative modulo, where 345600 is
   Monday 1970-01-05 00:00:00 UTC.
@@ -302,7 +317,10 @@ displayed — not allowed.
 `Candles.aggregate(candles, targetInterval, sourceInterval)`:
 
 - Throws if `target.seconds <= source.seconds` or the target is not a whole multiple of the
-  source (for `1w` from `1d`, 7×).
+  source (for `1w` from `1d`, 7×). A calendar target needs a source that divides a day, since a
+  month or year is a whole number of UTC days; `1M` from `1w` is refused.
+- The number of source candles a bucket expects runs to `bucketEnd`, so a full February holds
+  28 or 29 daily candles and a full year 365 or 366.
 - Group source candles by `bucketStart(t, target)`. For each group in ascending order:
   `o` = first open, `h` = max high, `l` = min low, `c` = last close, `v` = sum of volumes
   (`null` if every source volume is `null`).
@@ -502,7 +520,8 @@ produced it.
   the 5 % rejection threshold.
 - Bucketing: every interval at a boundary and one second either side; weekly anchoring across
   a year boundary and for a known Monday; a timestamp before 1970-01-05.
-- Aggregation: 15m→30m, 1h→4h, 1d→1w values; partial bucket flag; refusal to downsample;
+- Aggregation: 15m→30m, 1h→4h, 1d→1w, 1d→1M, 1d→1Y values; partial bucket flag (including a
+  short or leap February); refusal to downsample;
   volume `null` handling.
 - Gaps: none, single, run, at edges; not-fetched versus provider gap.
 - Range rules: default interval for each range; allowed sets match the worked examples in §10;

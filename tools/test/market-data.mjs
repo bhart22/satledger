@@ -42,8 +42,10 @@ ok(new Date(B * 1000).getUTCDay() === 1 && B % D === 0, 'anchor B is a Monday at
 
 // ── Interval table ───────────────────────────────────────────────────────────
 {
-  eq(C.INTERVAL_KEYS, ['1m','5m','15m','30m','1h','4h','1d','1w'], 'interval keys ascending');
-  eq(C.INTERVAL_KEYS.map(C.intervalSeconds), [60, 300, 900, 1800, 3600, 14400, 86400, 604800], 'interval seconds');
+  eq(C.INTERVAL_KEYS, ['1m','5m','15m','30m','1h','4h','1d','1w','1M','1Y'], 'interval keys ascending');
+  eq(C.INTERVAL_KEYS.map(C.intervalSeconds), [60, 300, 900, 1800, 3600, 14400, 86400, 604800, 2629746, 31556952], 'interval seconds (1M, 1Y: Gregorian averages)');
+  eq(C.INTERVAL_KEYS.filter(C.isCalendar), ['1M', '1Y'], 'calendar intervals');
+  eq(['1M', '1Y'].map(k => C.INTERVALS[k].from), ['1d', '1d'], 'calendar intervals are built from 1d');
   eq(C.INTERVAL_KEYS.filter(k => C.INTERVALS[k].native), ['1m','5m','15m','1h','1d'], 'native set (Coinbase mapping)');
   eq(['30m','4h','1w'].map(k => C.INTERVALS[k].from), ['15m','1h','1d'], 'derived intervals and their sources');
   ok(C.INTERVAL_KEYS.every(k => C.INTERVALS[k].native || C.intervalSeconds(C.INTERVALS[k].from) < C.intervalSeconds(k)), 'derived only from smaller');
@@ -127,8 +129,9 @@ ok(new Date(B * 1000).getUTCDay() === 1 && B % D === 0, 'anchor B is a Monday at
 
 // ── Bucketing ────────────────────────────────────────────────────────────────
 {
-  for (const iv of C.INTERVAL_KEYS) {
+  for (const iv of C.INTERVAL_KEYS.filter(k => !C.isCalendar(k))) {
     const s = C.intervalSeconds(iv);
+    eq(C.bucketEnd(B + 1, iv), B + s, `${iv}: bucketEnd = start + seconds`);
     eq([C.bucketStart(B, iv), C.bucketStart(B + 1, iv), C.bucketStart(B - 1, iv), C.bucketStart(B + s - 1, iv), C.bucketStart(B + s, iv)],
       [B, B, B - s, B, B + s], `${iv}: boundary, +1 s, −1 s, end−1 s, next`);
   }
@@ -146,8 +149,17 @@ ok(new Date(B * 1000).getUTCDay() === 1 && B % D === 0, 'anchor B is a Monday at
   eq([C.bucketStart(0, '1w'), C.bucketStart(-1, '1w'), C.bucketStart(345599, '1w')], [-259200, -259200, -259200],
     'epoch, 1969-12-31 23:59:59 and 1970-01-04 23:59:59 → Monday 1969-12-29');
   eq(C.bucketStart(-1, '1h'), -3600, 'non-negative modulo before 1970');
+  // calendar months and years (UTC)
+  eq([C.bucketStart(utc(2024, 2, 29, 12), '1M'), C.bucketEnd(utc(2024, 2, 29, 12), '1M')], [utc(2024, 2, 1), utc(2024, 3, 1)], '1M: leap February');
+  eq([C.bucketStart(utc(2023, 2, 28, 23, 59, 59), '1M'), C.bucketEnd(utc(2023, 2, 1), '1M')], [utc(2023, 2, 1), utc(2023, 3, 1)], '1M: 28-day February');
+  eq([C.bucketStart(utc(2024, 3, 1), '1M'), C.bucketStart(utc(2024, 3, 1) - 1, '1M')], [utc(2024, 3, 1), utc(2024, 2, 1)], '1M: boundary and one second before');
+  eq([C.bucketStart(utc(2024, 12, 31, 23, 59, 59), '1M'), C.bucketEnd(utc(2024, 12, 15), '1M')], [utc(2024, 12, 1), utc(2025, 1, 1)], '1M: December ends at the new year');
+  eq([C.bucketStart(utc(2024, 12, 31, 23, 59, 59), '1Y'), C.bucketEnd(utc(2024, 6, 1), '1Y')], [utc(2024, 1, 1), utc(2025, 1, 1)], '1Y: start and end');
+  eq(C.bucketEnd(utc(2024, 1, 1), '1Y') - utc(2024, 1, 1), 366 * D, '1Y: a leap year is 366 days');
+  eq([C.bucketStart(-1, '1M'), C.bucketStart(-1, '1Y')], [utc(1969, 12, 1), utc(1969, 1, 1)], 'calendar buckets before 1970');
   // completeness
   eq([C.isComplete(B, '1h', B + H - 1), C.isComplete(B, '1h', B + H), C.isComplete(B, '1w', B + W)], [false, true, true], 'isComplete');
+  eq([C.isComplete(utc(2024, 2, 1), '1M', utc(2024, 3, 1) - 1), C.isComplete(utc(2024, 2, 1), '1M', utc(2024, 3, 1))], [false, true], 'isComplete: 1M ends at the next month');
 }
 
 // ── Aggregation ──────────────────────────────────────────────────────────────
@@ -189,6 +201,17 @@ ok(new Date(B * 1000).getUTCDay() === 1 && B % D === 0, 'anchor B is a Monday at
   eq(C.aggregate([...src15].reverse(), '30m', '15m'), C.aggregate(src15, '30m', '15m'), 'source order does not matter');
   eq(C.aggregate([], '1w', '1d'), [], 'empty → empty');
 
+  // 1d → 1M and 1Y: a full leap February, a February missing a day, the forming month
+  const dayRun = (y, mo, from, to) => Array.from({ length: to - from + 1 }, (_, i) => k(utc(y, mo, from + i), 10 + i, 20 + i, 5, 11 + i, 1));
+  const feb = dayRun(2024, 2, 1, 29);
+  eq(C.aggregate(feb, '1M', '1d'), [k(utc(2024, 2, 1), 10, 48, 5, 39, 29)], '1d→1M: 29 days of a leap February → one complete candle');
+  eq(C.aggregate(feb.filter((_, i) => i !== 10), '1M', '1d')[0].partial, true, '1d→1M: a missing day → partial');
+  eq(C.aggregate(dayRun(2026, 11, 1, 14), '1M', '1d', { nowSec: utc(2026, 11, 14, 10) })[0].partial, undefined, '1d→1M: forming month with every started day → not partial');
+  eq(C.aggregate(dayRun(2026, 11, 1, 13), '1M', '1d', { nowSec: utc(2026, 11, 14, 10) })[0].partial, true, '1d→1M: forming month missing today → partial');
+  const year = C.aggregate([...feb, ...dayRun(2024, 12, 1, 31), ...dayRun(2025, 1, 1, 2)], '1Y', '1d');
+  eq(year.map(x => [x.t, x.partial, x.v]), [[utc(2024, 1, 1), true, 60], [utc(2025, 1, 1), true, 2]], '1d→1Y: buckets by UTC year');
+  throws(() => C.aggregate(feb, '1M', '1w'), 'refuses 1M from weeks (a month is not whole weeks)');
+
   // refusal to downsample
   throws(() => C.aggregate(src1h, '15m', '1h'), 'refuses a smaller target');
   throws(() => C.aggregate(src1h, '1h', '1h'), 'refuses the same interval');
@@ -219,6 +242,9 @@ ok(new Date(B * 1000).getUTCDay() === 1 && B % D === 0, 'anchor B is a Monday at
   // weekly gaps step from the Monday anchor
   eq(C.findGaps([{ t: B, o: 1, h: 1, l: 1, c: 1, v: 1 }, { t: B + 2 * W, o: 1, h: 1, l: 1, c: 1, v: 1 }], '1w'),
     [{ fromSec: B + W, toSec: B + 2 * W, missing: 1, kind: 'provider' }], 'weekly gap');
+  // monthly gaps step by calendar month
+  eq(C.findGaps([{ t: utc(2024, 1, 1), o: 1, h: 1, l: 1, c: 1, v: 1 }, { t: utc(2024, 4, 1), o: 1, h: 1, l: 1, c: 1, v: 1 }], '1M'),
+    [{ fromSec: utc(2024, 2, 1), toSec: utc(2024, 4, 1), missing: 2, kind: 'provider' }], 'monthly gap: February and March');
 }
 
 // ── Range rules ──────────────────────────────────────────────────────────────
@@ -259,14 +285,14 @@ ok(new Date(B * 1000).getUTCDay() === 1 && B % D === 0, 'anchor B is a Monday at
   eq(Object.fromEntries(C.RANGES.map(r => [r, C.allowedIntervals(r, NOW, EARLIEST)])), {
     '1D':  ['1m','5m','15m','30m','1h','4h'],         // 1d is not shorter than the range
     '1W':  ['5m','15m','30m','1h','4h','1d'],         // 1m: 10,080; 1w not shorter
-    '1M':  ['15m','30m','1h','4h','1d','1w'],         // 31 d: 5m = 8,928; 15m = 2,976
-    '3M':  ['1h','4h','1d','1w'],                     // 92 d: 30m = 4,416; 1h = 2,208
-    '6M':  ['4h','1d','1w'],                          // 184 d: 1h = 4,416; 4h native = 4,416
-    'YTD': ['4h','1d','1w'],                          // 317 d 10 h: 1h = 7,618
-    '1Y':  ['4h','1d','1w'],                          // 365 d: 4h native = 8,760
-    '3Y':  ['1d','1w'],                               // 1,096 d: 4h native = 26,304
-    '5Y':  ['1d','1w'],
-    'ALL': ['1d','1w'],
+    '1M':  ['15m','30m','1h','4h','1d','1w'],         // 31 d: 5m = 8,928; 15m = 2,976; 1M not shorter
+    '3M':  ['1h','4h','1d','1w','1M'],                // 92 d: 30m = 4,416; 1h = 2,208
+    '6M':  ['4h','1d','1w','1M'],                     // 184 d: 1h = 4,416; 4h native = 4,416
+    'YTD': ['4h','1d','1w','1M'],                     // 317 d 10 h: 1h = 7,618
+    '1Y':  ['4h','1d','1w','1M'],                     // 365 d: 4h native = 8,760; 1Y not shorter
+    '3Y':  ['1d','1w','1M','1Y'],                     // 1,096 d: 4h native = 26,304
+    '5Y':  ['1d','1w','1M','1Y'],
+    'ALL': ['1d','1w','1M','1Y'],
   }, 'allowed intervals for every range at 2026-11-14 10:00 UTC');
   ok(C.RANGES.every(r => C.allowedIntervals(r, NOW, EARLIEST).includes(C.defaultInterval(r))), 'every default is allowed');
 
@@ -276,7 +302,13 @@ ok(new Date(B * 1000).getUTCDay() === 1 && B % D === 0, 'anchor B is a Monday at
   const longAgo = utc(1990, 1, 1); // 13,100+ days: past the native cap too
   ok(!C.allowedIntervals('ALL', NOW, longAgo).includes('1w'), '1w refused when its native 1d count exceeds 9,000');
   ok(C.allowedIntervals('ALL', NOW, longAgo).includes('1d'), '1d still allowed there');
-  eq(C.allowedIntervals('ALL', NOW, null), ['1d', '1w'], 'ALL before discovery offers 1d and 1w');
+  eq(C.allowedIntervals('ALL', NOW, null), ['1d', '1w', '1M', '1Y'], 'ALL before discovery offers 1d and what is built from it');
+  // calendar intervals are measured in calendar units against the range
+  ok(!C.shorterThanRange('1M', utc(2026, 1, 31), utc(2026, 2, 28)), '1M not shorter than 31 Jan → 28 Feb (one calendar month, clamped)');
+  ok(C.shorterThanRange('1M', utc(2026, 1, 31), utc(2026, 3, 1)), '1M shorter than 31 Jan → 1 Mar');
+  ok(!C.allowedIntervals('YTD', utc(2026, 1, 31, 12), EARLIEST).includes('1M'), 'YTD in January does not offer 1M');
+  ok(C.allowedIntervals('YTD', utc(2026, 2, 1, 1), EARLIEST).includes('1M'), 'YTD from 1 February offers 1M');
+  ok(!C.allowedIntervals('1Y', utc(2024, 3, 1), EARLIEST).includes('1Y'), '1Y range never offers 1Y, even across a leap day');
 
   // invalid stored / URL interval falls back
   eq(C.resolveInterval('1Y', '1m', NOW, EARLIEST), '1d', 'disallowed stored interval → range default');
@@ -788,7 +820,7 @@ const SPAN_1D = 300 * D, SPAN_1H = 300 * H;
   const all = await service.loadView({ range: 'ALL', interval: '1w' });
   eq([all.earliestSec, all.fromSec], [FIRST_DAY, C.bucketStart(FIRST_DAY, '1w')], 'ALL now starts at the discovered candle');
   eq(all.candles[0].t, C.bucketStart(FIRST_DAY, '1w'), '…from the store');
-  eq(C.allowedIntervals('ALL', NOW, all.earliestSec), ['1d', '1w'], 'ALL intervals');
+  eq(C.allowedIntervals('ALL', NOW, all.earliestSec), ['1d', '1w', '1M', '1Y'], 'ALL intervals');
   const n = ex.calls.length;
   eq(await service.backfill(), { status: 'complete', earliestSec: FIRST_DAY }, 'a second backfill is a no-op');
   eq(ex.calls.length, n, '…with no requests');
