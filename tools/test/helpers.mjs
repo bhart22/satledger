@@ -24,7 +24,7 @@ globalThis.crypto ??= (await import('node:crypto')).webcrypto;
 
 const exported = ['normalizeDate','isRealDate','numOr','newTxId','ensureTxIds','toBase64',
   'fromBase64','canonicalTxType','renameWalletInTransactions','countWalletReferences',
-  'fmtDate','todayLocal','fillDailyPriceGaps','pruneCachedPrices','safeSetItem','VALID_TX_TYPES',
+  'fmtDate','todayLocal','fillDailyPriceGaps','pruneCachedPrices','dailyClosesFromCandles','safeSetItem','VALID_TX_TYPES',
   'addDaysUTC','listDaysUTC','toEpochDay','fromEpochDay','dayKeyUTC','rangeCutoff',
   'sellFromCostPool','parseCoinLedgerRows','nextCommitStamp','txEffectOnWallet',
   'txWalletDeltas','txPortfolioDelta','applyTxToCostPool','rewardPriceFor',
@@ -136,6 +136,22 @@ eq(filled['2024-01-06'], 20, 'trailing hole forward-filled');
 eq(H.pruneCachedPrices({'2015-07-19': 1, '2015-07-20': 2, '2026-12-03': 3, '2026-12-04': 4, '2027-09-01': 4},
   '2026-12-03'), {'2015-07-20': 2, '2026-12-03': 3}, 'pruneCachedPrices keeps first candle through today only');
 eq(H.pruneCachedPrices(null, '2026-12-03'), {}, 'pruneCachedPrices tolerates a missing map');
+
+// ── dailyClosesFromCandles ──────────────────────────────────────────────────
+// Rows as Coinbase sent them on 2026-12-03: real candles through today, then zero-volume
+// placeholders at the last price for every future day in the requested window.
+const cbDay = s => Date.parse(s + 'T00:00:00Z') / 1000;
+const cbRows = [
+  [cbDay('2027-09-26'), 59627.3, 59627.3, 59627.3, 59627.3, 0],
+  [cbDay('2026-12-04'), 59627.3, 59627.3, 59627.3, 59627.3, 0],
+  [cbDay('2026-12-03'), 53900, 59700, 58856.6, 54208.19, 49627.38],
+  [cbDay('2026-12-02'), 58500, 59700, 59626.5, 58856.59, 9810.62],
+];
+eq(H.dailyClosesFromCandles(cbRows, '2026-12-03'), { '2026-12-03': 54208.19, '2026-12-02': 58856.59 },
+  'dailyClosesFromCandles drops Coinbase placeholder candles after today');
+eq(H.dailyClosesFromCandles([[cbDay('2026-12-01'), 1, 1, 1, null, 1], ['x'], null, [cbDay('2026-12-02'), 1, 1, 1, 0, 1]], '2026-12-03'),
+  {}, 'dailyClosesFromCandles skips rows without a usable close');
+eq(H.dailyClosesFromCandles({ message: 'bad request' }, '2026-12-03'), {}, 'dailyClosesFromCandles tolerates a non-array body');
 
 // ── epoch-day date helpers (rewritten for perf — verify semantics unchanged) ─
 eq(H.addDaysUTC('2024-01-01', 1), '2024-01-02', 'addDays +1');
