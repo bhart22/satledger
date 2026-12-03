@@ -2334,15 +2334,21 @@ const fmtMonthLabel = ym => {
   return `${MONTH_ABBR[+m[2]-1] || m[2]} ${m[1]}`;
 };
 
-const CHART_RANGE_MONTHS = { '3M':3, '6M':6, '1Y':12, '5Y':60 };
-const rangeCutoff = (range, custom) => {
+// Dashboard range buttons, shortest to longest. Every entry except YTD/All/Custom needs a
+// month count in CHART_RANGE_MONTHS, or rangeCutoff treats it as "no cutoff".
+const CHART_RANGES = ['1M','3M','6M','YTD','1Y','3Y','5Y','All','Custom'];
+const CHART_RANGE_MONTHS = { '1M':1, '3M':3, '6M':6, '1Y':12, '3Y':36, '5Y':60 };
+// `now` is injectable for tests only; callers omit it.
+const rangeCutoff = (range, custom, now = new Date()) => {
   if(!range || range === 'All') return null;
   if(range === 'Custom') return custom || '2000-01-01';
-  if(range === 'YTD') return new Date().getFullYear() + '-01-01';
+  if(range === 'YTD') return now.getFullYear() + '-01-01';
   const months = CHART_RANGE_MONTHS[range];
   if(!months) return null;
-  const now = new Date();
-  const d = new Date(now.getFullYear(), now.getMonth() - months, now.getDate());
+  // Clamp to the target month's last day: plain Date overflow turned "1M before Mar 31" into
+  // Mar 3, a range of 28 days. Day 0 of the following month is the last day of the target.
+  const lastDay = new Date(now.getFullYear(), now.getMonth() - months + 1, 0).getDate();
+  const d = new Date(now.getFullYear(), now.getMonth() - months, Math.min(now.getDate(), lastDay));
   // Local date parts — toISOString() here shifted the cutoff a day early in positive-UTC zones
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 };
@@ -5115,7 +5121,7 @@ function DashboardCharts({ transactions, wallets, btcPrice, historicalPrices, hi
         </div>
       </div>
       <div className="dashboard-range-row">
-        {['3M','6M','1Y','5Y','YTD','All','Custom'].map(r => (
+        {CHART_RANGES.map(r => (
           <button key={r} onClick={() => updateSettings({ chartRange: r })}
             className={chartRangeVal===r ? 'btn btn-primary' : 'btn btn-secondary'}
             style={{padding:'.25rem .75rem',fontSize:'.75rem'}}>
