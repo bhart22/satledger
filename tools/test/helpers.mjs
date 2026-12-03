@@ -25,7 +25,7 @@ globalThis.crypto ??= (await import('node:crypto')).webcrypto;
 const exported = ['normalizeDate','isRealDate','numOr','newTxId','ensureTxIds','toBase64',
   'fromBase64','canonicalTxType','renameWalletInTransactions','countWalletReferences',
   'fmtDate','todayLocal','fillDailyPriceGaps','pruneCachedPrices','dailyClosesFromCandles','safeSetItem','VALID_TX_TYPES',
-  'addDaysUTC','listDaysUTC','toEpochDay','fromEpochDay','dayKeyUTC','rangeCutoff',
+  'addDaysUTC','listDaysUTC','toEpochDay','fromEpochDay','dayKeyUTC','rangeCutoff','CHART_RANGES',
   'sellFromCostPool','parseCoinLedgerRows','nextCommitStamp','txEffectOnWallet',
   'txWalletDeltas','txPortfolioDelta','applyTxToCostPool','rewardPriceFor',
   'compareTx','txInstant','migrateTxTimestamps','nextSequenceAt','localPartsToUtcIso','txToLocalParts','fmtTxDate','fmtUtcStamp',
@@ -195,6 +195,17 @@ ok(H.isRealDate(H.rangeCutoff('5Y')), '5Y is a real date');
 ok(H.rangeCutoff('3M') > H.rangeCutoff('1Y'), '3M cutoff is later than 1Y');
 ok(H.rangeCutoff('1Y') > H.rangeCutoff('5Y'), '1Y cutoff is later than 5Y');
 ok(H.rangeCutoff('3M') < H.todayLocal(), '3M cutoff is in the past');
+ok(H.rangeCutoff('1M') > H.rangeCutoff('3M'), '1M cutoff is later than 3M');
+ok(H.rangeCutoff('1Y') > H.rangeCutoff('3Y') && H.rangeCutoff('3Y') > H.rangeCutoff('5Y'), '3Y sits between 1Y and 5Y');
+for (const r of H.CHART_RANGES) if (!['All','Custom'].includes(r)) ok(H.rangeCutoff(r) !== null, `${r} button has a cutoff`);
+// Month-end clamping (local-time dates; months are 0-based).
+eq(H.rangeCutoff('1M', null, new Date(2026, 2, 31)), '2026-02-28', '1M from Mar 31 clamps to Feb 28');
+eq(H.rangeCutoff('1M', null, new Date(2028, 2, 31)), '2028-02-29', '1M from Mar 31 in a leap year');
+eq(H.rangeCutoff('3M', null, new Date(2026, 4, 31)), '2026-02-28', '3M from May 31 clamps');
+eq(H.rangeCutoff('1M', null, new Date(2026, 0, 15)), '2025-12-15', '1M crosses the year boundary');
+eq(H.rangeCutoff('3Y', null, new Date(2026, 11, 3)), '2023-12-03', '3Y is 36 months');
+eq(H.rangeCutoff('1Y', null, new Date(2028, 1, 29)), '2027-02-28', '1Y from Feb 29 clamps');
+eq(H.rangeCutoff('YTD', null, new Date(2025, 6, 4)), '2025-01-01', 'YTD uses injected now');
 
 // ── todayLocal ──────────────────────────────────────────────────────────────
 const d = new Date();
