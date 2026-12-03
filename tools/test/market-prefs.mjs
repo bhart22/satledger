@@ -129,7 +129,9 @@ const SPEC = '#market?range=1y&interval=1d&scale=log&sma=50,200&ema=21&rsi=14&ma
   eq(parse('#market?range=1m&interval=1h').intervals, { '1M': '1h' }, 'interval recorded for the hash\'s range');
   eq(parse('#market?range=1m&interval=4h', { intervals: { '1M': '1h' } }).intervals, {}, 'choosing the range default clears the stored choice');
   eq(parse('#market?range=ytd').range, 'YTD', 'range is case-insensitive');
-  eq(parse('#market?interval=1M').intervals, {}, 'interval is case-sensitive (1M is a range, not an interval)');
+  eq(parse('#market?interval=1H').intervals, {}, 'interval is case-sensitive (1H is not an interval)');
+  eq(parse('#market?range=5y&interval=1M').intervals, { '5Y': '1M' }, '1M is the monthly interval, distinct from 1m');
+  eq(parse('#market?range=5y&interval=1m').intervals, { '5Y': '1m' }, '…and 1m stays the minute interval');
 }
 {
   // overrides: each parameter on its own; the indicator parameters as one group

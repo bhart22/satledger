@@ -995,8 +995,22 @@ console.log('\n[Market candle store]');
   await radio('Range', 'ALL');
   c = await ready(`c.dataset.range === 'ALL'`) && await chart();
   check('ALL starts at the discovered earliest candle', c?.interval === '1w' && c.candles >= 59 && c.candles <= 62, JSON.stringify(c));
+  // Calendar candles, built from the same daily history: about 14 months of it here.
+  const calendarRequests = requests.length;
+  check('1M is offered for ALL', (await radio('Interval', '1M')) === 'clicked');
+  c = await ready(`c.dataset.interval === '1M'`) && await chart();
+  check('ALL at 1M draws one candle per calendar month', c?.candles >= 13 && c.candles <= 16, JSON.stringify(c));
+  const monthReadout = await evaluate(`return document.querySelector('[data-readout]')?.textContent || '';`);
+  check('the 1M readout names the month', /(January|February|March|April|May|June|July|August|September|October|November|December) \d{4} \(UTC\)/.test(monthReadout), monthReadout);
+  check('1Y is offered for ALL', (await radio('Interval', '1Y')) === 'clicked');
+  c = await ready(`c.dataset.interval === '1Y'`) && await chart();
+  check('ALL at 1Y draws one candle per calendar year', c?.candles >= 2 && c.candles <= 3, JSON.stringify(c));
+  check('1M and 1Y need no new requests (built from cached daily candles)',
+    candleWindows().slice(calendarRequests).every(w => w.g === 86400), JSON.stringify(candleWindows().slice(calendarRequests)));
   await radio('Range', '1Y');
   await ready(`c.dataset.range === '1Y'`);
+  check('the 1Y range does not offer 1Y candles', (await radio('Interval', '1Y')) === 'disabled');
+  check('the 1Y range offers 1M candles', await evaluate(`return [...document.querySelectorAll('[aria-label="Interval"] [role=radio]')].some(b => b.childNodes[0].textContent === '1M' && !b.disabled);`));
 
   console.log('\n[Market scale, keyboard, expand]');
   await evaluate(`[...document.querySelectorAll('.mkt-btn')].find(b => b.textContent === 'Log').click(); return 1;`);

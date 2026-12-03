@@ -67,7 +67,7 @@ as they are; the caller is responsible for segmentation:
 - `Indicators.calculateSegmented(def, candles, settings, interval)` splits the series at every
   gap, runs `calculate` on each segment independently, and concatenates the results. Each
   segment therefore has its own warm-up.
-- A gap is any pair of consecutive candles whose `t` differ by anything other than one interval.
+- A gap is any pair of consecutive candles where the second does not start at the first's `bucketEnd` (one interval later; for `1M` and `1Y`, the next calendar month or year).
 - Aggregated candles flagged `partial` (a gap inside the bucket) end the segment before them and
   start a new one after them. The partial candle itself gets `null` in every series.
 - Nothing is forward-filled.
@@ -245,6 +245,7 @@ trades every day:
 
 ```
 P = 365 * 86400 / intervalSeconds        → 365 for 1d, 8760 for 1h, 52.142857… for 1w
+P = 12 for 1M, 1 for 1Y                  (calendar intervals count their own units)
 ```
 
 Return type: log returns. Result is a fraction (0.55 = 55 %). Warm-up: `N` (N returns need
@@ -509,7 +510,7 @@ Specific checks:
 - RSI = 100 on a strictly rising series and on a flat series; RSI = 0 on a strictly falling series.
 - Bollinger uses divisor `N`; historical volatility uses divisor `N-1` — a test where the two
   would differ.
-- Annualization factor for `1d`, `1h`, `1w`.
+- Annualization factor for `1d`, `1h`, `1w`, `1M`, `1Y`.
 - Drawdown: known peak and trough; monotonic rise gives 0.
 - Previous ATH: excludes the transaction day's candle; seed applied before it is exceeded and
   ignored after; the recorded seed's value, date and source (Phase 8).
