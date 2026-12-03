@@ -1261,6 +1261,19 @@ const fillDailyPriceGaps = (priceMap, startDate, endDate, days) => {
   }
   return next;
 };
+// The cached daily-close map, cut to the days a real candle can exist for: Coinbase's first
+// BTC-USD candle through `today`. Older caches hold back-filled values from before that first
+// candle. A run with the clock ahead (device clock, a time-shifted session) forward-filled the
+// last close up to its "today" and cached it. Nothing ever pruned that tail, and because those
+// days looked present no fetch replaced them, so the MA chart ran months into the future on a
+// flat price. Any day outside the range is dropped; a real one returns on the next fetch.
+const pruneCachedPrices = (priceMap, today) => {
+  const next = {};
+  for(const [day, price] of Object.entries(priceMap || {})) {
+    if(day >= BTC_USD_FIRST_CANDLE_DAY && day <= today) next[day] = price;
+  }
+  return next;
+};
 // True only for a real calendar day — rejects '2024-02-31', '2024-13-01', etc.
 const isRealDate = str => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str);
@@ -8421,10 +8434,7 @@ function App() {
   const [btcPrice, setBtcPrice] = useState(null);
   const [historicalPrices, setHistoricalPrices] = useState(() => {
     try {
-      const cached = JSON.parse(localStorage.getItem(HISTORICAL_PRICE_CACHE_KEY)||'{}');
-      // Older caches hold back-filled values from before Coinbase's first candle
-      for(const day of Object.keys(cached)) if(day < BTC_USD_FIRST_CANDLE_DAY) delete cached[day];
-      return cached;
+      return pruneCachedPrices(JSON.parse(localStorage.getItem(HISTORICAL_PRICE_CACHE_KEY)||'{}'), dayKeyUTC(Date.now()));
     }
     catch { return {}; }
   });
@@ -8855,17 +8865,16 @@ function App() {
     const loadHistoricalPrices = async () => {
       setHistoricalPriceLoading(true);
       const today = dayKeyUTC(Date.now());
-      const cached = (() => {
-        try { return JSON.parse(localStorage.getItem(HISTORICAL_PRICE_CACHE_KEY)||'{}'); }
-        catch { return {}; }
-      })();
       // Without transactions, still fetch full BTC history so the MA chart can stay live.
       // Coinbase has no BTC-USD candles before its first one. The floor used to be 2014-01-01,
       // and the gap-filler back-filled those 18 months with the first real close, so 2014
       // transactions were valued at mid-2015 prices and the 200-week MA began on a flat,
       // fabricated stretch. Days before the floor are now simply absent, and fabricated
-      // values left in older caches are dropped.
-      for(const day of Object.keys(cached)) if(day < BTC_USD_FIRST_CANDLE_DAY) delete cached[day];
+      // values left in older caches — before the floor or after today — are dropped.
+      const cached = (() => {
+        try { return pruneCachedPrices(JSON.parse(localStorage.getItem(HISTORICAL_PRICE_CACHE_KEY)||'{}'), today); }
+        catch { return {}; }
+      })();
       const baseStart = firstTransactionDate || BTC_USD_FIRST_CANDLE_DAY;
       const maLookbackDate = addDaysUTC(baseStart, -1400);
       const dataStart = maLookbackDate < BTC_USD_FIRST_CANDLE_DAY ? BTC_USD_FIRST_CANDLE_DAY : maLookbackDate;
