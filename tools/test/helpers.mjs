@@ -24,7 +24,7 @@ globalThis.crypto ??= (await import('node:crypto')).webcrypto;
 
 const exported = ['normalizeDate','isRealDate','numOr','newTxId','ensureTxIds','toBase64',
   'fromBase64','canonicalTxType','renameWalletInTransactions','countWalletReferences',
-  'fmtDate','todayLocal','fillDailyPriceGaps','safeSetItem','VALID_TX_TYPES',
+  'fmtDate','todayLocal','fillDailyPriceGaps','pruneCachedPrices','safeSetItem','VALID_TX_TYPES',
   'addDaysUTC','listDaysUTC','toEpochDay','fromEpochDay','dayKeyUTC','rangeCutoff',
   'sellFromCostPool','parseCoinLedgerRows','nextCommitStamp','txEffectOnWallet',
   'txWalletDeltas','txPortfolioDelta','applyTxToCostPool','rewardPriceFor',
@@ -130,6 +130,12 @@ eq(filled['2024-01-01'], 10, 'leading hole back-filled');
 eq(filled['2024-01-03'], 10, 'interior hole forward-filled');
 eq(filled['2024-01-04'], 10, 'interior hole forward-filled (2)');
 eq(filled['2024-01-06'], 20, 'trailing hole forward-filled');
+
+// ── pruneCachedPrices ───────────────────────────────────────────────────────
+// A run with the clock ahead cached forward-filled closes past the real today; they must go.
+eq(H.pruneCachedPrices({'2015-07-19': 1, '2015-07-20': 2, '2026-12-03': 3, '2026-12-04': 4, '2027-09-01': 4},
+  '2026-12-03'), {'2015-07-20': 2, '2026-12-03': 3}, 'pruneCachedPrices keeps first candle through today only');
+eq(H.pruneCachedPrices(null, '2026-12-03'), {}, 'pruneCachedPrices tolerates a missing map');
 
 // ── epoch-day date helpers (rewritten for perf — verify semantics unchanged) ─
 eq(H.addDaysUTC('2024-01-01', 1), '2024-01-02', 'addDays +1');
