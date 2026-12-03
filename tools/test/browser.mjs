@@ -226,7 +226,9 @@ console.log('\n[monthly summary bucketing]');
 {
   const today = new Date(await evaluate(`return new Date().toISOString().slice(0,10);`));
   const ym = (d) => `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}`;
-  // Put one buy early and one late in the month that the 3M cutoff falls inside.
+  // Put one buy early and one late in a month, with a range cutoff between them. The cutoff is a
+  // fixed Custom date (the 15th): a 3M cutoff is today's day-of-month, which put it on or
+  // outside the two buys whenever the suite ran on the 1st–3rd or 28th–31st.
   const edge = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 3, 1));
   const edgeMonth = ym(edge);
   const monthly = [
@@ -261,12 +263,12 @@ console.log('\n[monthly summary bucketing]');
   }
 
   await seed({ 'btc-tx-v2': monthly, 'btc-wallets': WALLETS,
-               'btc-settings': { defaultTxType:'Buy', chartRange:'3M', hiddenCharts:{} } });
+               'btc-settings': { defaultTxType:'Buy', chartRange:'Custom', chartRangeCustom:`${edgeMonth}-15`, hiddenCharts:{} } });
   await reload(6500);
   const three = await readMonthly();
-  check('the partially-in-range month is NOT dropped', !!three, 'monthly chart disappeared at 3M');
+  check('the partially-in-range month is NOT dropped', !!three, 'monthly chart disappeared at a mid-month cutoff');
   if (three) {
-    check('range=3M counts only in-range activity in the edge month ($222, not $333)',
+    check('a mid-month cutoff counts only in-range activity in the edge month ($222, not $333)',
       /\$222/.test(three.tail) && !/\$333/.test(three.tail), three.tail);
   }
 }

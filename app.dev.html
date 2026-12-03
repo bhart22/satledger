@@ -4694,11 +4694,13 @@ function DashboardCharts({ transactions, wallets, btcPrice, historicalPrices, hi
         runningBTCForCost = r.btc; totalCost = r.cost; realizedPL += r.realized;
       }
 
-      // DCA tracking — Buy transactions only
-      if(tx.type==='Buy' && !tx.excludeStats && matchesSelected) {
-        const buyUsd = numOr(tx.totalUsd, amt * price);
-        if(buyUsd > 0) {
-          dcaMap[tx.normalizedDate] = (dcaMap[tx.normalizedDate]||0) + buyUsd;
+      // DCA tracking — net USD per day: buys add, sells subtract. Netting is what keeps a
+      // tax-loss harvest (sell and buy back the same day) from reading as new money invested;
+      // the round-trip cancels down to the price spread.
+      if((tx.type==='Buy' || tx.type==='Sell') && !tx.excludeStats && matchesSelected) {
+        const usd = numOr(tx.totalUsd, amt * price);
+        if(usd > 0) {
+          dcaMap[tx.normalizedDate] = (dcaMap[tx.normalizedDate]||0) + (tx.type==='Buy' ? usd : -usd);
         }
       }
 
@@ -4757,7 +4759,7 @@ function DashboardCharts({ transactions, wallets, btcPrice, historicalPrices, hi
     while(accumulatedPoints.length > 1 && accumulatedPoints[0].btc < 0.00000001) {
       accumulatedPoints.shift();
     }
-    const dcaPts = Object.entries(dcaMap).sort((a,b)=>a[0].localeCompare(b[0])).map(([date,buyUsd])=>({date,buyUsd:+buyUsd.toFixed(2)}));
+    const dcaPts = Object.entries(dcaMap).sort((a,b)=>a[0].localeCompare(b[0])).map(([date,netUsd])=>({date,netUsd:+netUsd.toFixed(2)}));
     return { chartData: points, accumulatedData: accumulatedPoints, dcaData: dcaPts, feeBurnData: feePoints, rewardData: rewardPoints, plData: plPoints };
   }, [transactions, wallets, hasWalletFilter, selectedWalletSet, historicalPrices]); // historicalPrices: reward basis
 
@@ -4939,18 +4941,19 @@ function DashboardCharts({ transactions, wallets, btcPrice, historicalPrices, hi
       const fee = +(Math.random()*0.00005).toFixed(8);
       fees += fee;
       if(i % 4 === 0) { const r = +(0.0001+Math.random()*0.0003).toFixed(8); rewards += r; btc += r; }
-      if(i === 8) { const sellAmt = 0.05; const sellUsd = +(sellAmt*price).toFixed(2); const avgCost = cost/btc; realized += sellUsd - sellAmt*avgCost; cost -= avgCost*sellAmt; btc -= sellAmt; }
+      let sellUsd = 0;
+      if(i === 8) { const sellAmt = 0.05; sellUsd = +(sellAmt*price).toFixed(2); const avgCost = cost/btc; realized += sellUsd - sellAmt*avgCost; cost -= avgCost*sellAmt; btc -= sellAmt; }
       const avgCost = btc > 0 ? +(cost/btc).toFixed(2) : null;
       const mktVal = btc * price;
       const unrealized = +(mktVal - cost).toFixed(2);
       pts.push({ date, btc:+btc.toFixed(8), avgCost });
       priceOverlayPts.push({ date, price });
-      dcaPts.push({ date, buyUsd });
+      dcaPts.push({ date, netUsd: +(buyUsd - sellUsd).toFixed(2) });
       feePts.push({ date, fees: +fees.toFixed(8) });
       rewardPts.push({ date, rewards: +rewards.toFixed(8) });
       plPts.push({ date, realized: +realized.toFixed(2), unrealized, totalPL: +(realized+unrealized).toFixed(2) });
       valueBasisPts.push({ date, marketValue: +mktVal.toFixed(2), costBasis: +cost.toFixed(2) });
-      monthlyPts.push({ date, month, label: fmtMonthLabel(month), buys: buyUsd, sells: 0, rewards: 0, fees: 0 });
+      monthlyPts.push({ date, month, label: fmtMonthLabel(month), buys: buyUsd, sells: sellUsd, rewards: 0, fees: 0 });
     }
     const totalDays = 1700;
     const start = new Date(today);
@@ -4983,11 +4986,13 @@ function DashboardCharts({ transactions, wallets, btcPrice, historicalPrices, hi
 
   const sc = isSample ? sampleChartData : null;
 
+  // Sign goes before the '$' (the DCA Tracker's net bars can be negative).
   const fmtCompactUSD = (v) => {
     const abs = Math.abs(v);
-    if(abs >= 1000000) return '$'+(v/1000000).toFixed(1).replace(/\.0$/,'')+'M';
-    if(abs >= 1000) return '$'+(v/1000).toFixed(0)+'k';
-    return '$'+Math.round(v);
+    const sign = v < 0 ? '-' : '';
+    if(abs >= 1000000) return sign+'$'+(abs/1000000).toFixed(1).replace(/\.0$/,'')+'M';
+    if(abs >= 1000) return sign+'$'+(abs/1000).toFixed(0)+'k';
+    return sign+'$'+Math.round(abs);
   };
 
   const visibleChart = isSample ? sc.chart : rangeFiltered.accumulated;
@@ -5117,11 +5122,12 @@ function DashboardCharts({ transactions, wallets, btcPrice, historicalPrices, hi
           lines={[{ dataKey:'costBasis', color:'#2563eb', label:'Cost Basis', dashed: true, formatTooltip: v => fmtUSD(v) + ' invested' }]}
         /> : (historicalPriceLoading ? <div className="card"><div className="card-header"><div className="card-title">Portfolio Value vs Cost Basis</div><div style={{fontSize:'.8125rem',color:'var(--text-secondary)',fontFamily:'JetBrains Mono'}}>Loading…</div></div></div> : null),
         dca: () => _dca.length > 0 ? <SVGChart sampleData={S}
-          data={_dca} dataKey="buyUsd" title="DCA Tracker"
-          subtitle={fmtUSD(_dca.reduce((s,d)=>s+d.buyUsd,0))+' total invested'}
+          data={_dca} dataKey="netUsd" title="DCA Tracker"
+          subtitle={fmtUSD(_dca.reduce((s,d)=>s+d.netUsd,0))+' net invested'}
           scopeLabel={filteredScopeLabel}
           color="#10b981" chartType="bar" formatY={fmtCompactUSD}
-          formatTooltip={v => '$'+Math.round(v).toLocaleString()+' bought'}
+          bars={[{ dataKey:'netUsd', color:'#10b981', negativeColor:'#ef4444' }]}
+          formatTooltip={v => (v<0 ? '-$' : '$')+Math.round(Math.abs(v)).toLocaleString()+(v<0 ? ' net sold' : ' net bought')}
         /> : (hasWalletFilter ? renderFilteredEmptyCard('DCA Tracker') : null),
         pl: () => _pl.length > 1 ? <SVGChart sampleData={S}
           data={_pl} dataKey="totalPL" title="Realized vs Unrealized P&L"
@@ -5152,6 +5158,10 @@ function DashboardCharts({ transactions, wallets, btcPrice, historicalPrices, hi
           subtitle={_monthly.length+' months of activity'}
           scopeLabel={filteredScopeLabel}
           color="#0ea5e9" chartType="bar" formatY={fmtCompactUSD}
+          bars={[
+            { dataKey:'buys', color:'#0ea5e9', label:'Buys', formatTooltip: v => '$'+Math.round(v).toLocaleString()+' bought' },
+            { dataKey:'sells', color:'#f97316', label:'Sells', formatTooltip: v => '$'+Math.round(v).toLocaleString()+' sold' },
+          ]}
           formatTooltip={v => '$'+Math.round(v).toLocaleString()+' bought'}
         /> : (hasWalletFilter ? renderFilteredEmptyCard('Monthly Summary') : null),
         movingAvg: () => _movingAvg.length > 0 ? <SVGChart sampleData={isSample && !hasLiveMovingAvg ? S : undefined}
@@ -5443,12 +5453,17 @@ function InfoTip({ text, position }) {
   );
 }
 
-function SVGChart({ data, dataKey, title, subtitle, color, formatY, formatTooltip, fillGradient, refLine, refLineColor, refLineLabel, chartType, overlay, lines, publicData, sampleData, scopeLabel }) {
+function SVGChart({ data, dataKey, title, subtitle, color, formatY, formatTooltip, fillGradient, refLine, refLineColor, refLineLabel, chartType, overlay, lines, bars, publicData, sampleData, scopeLabel }) {
   const [tooltip, setTooltip] = React.useState(null);
   const [expanded, setExpanded] = React.useState(false);
   const svgRef = React.useRef(null);
   const expandedSvgRef = React.useRef(null);
   const isBar = chartType === 'bar';
+  // Bar series: one by default; `bars` draws several side by side per point (grouped), each
+  // { dataKey, color, negativeColor?, label?, formatTooltip? }. Bars grow from zero, so
+  // negative values hang below the axis.
+  const barSeries = isBar ? (bars && bars.length ? bars : [{ dataKey, color }]) : [];
+  const isGroupedBar = barSeries.length > 1;
   const hasOverlay = overlay && overlay.data && overlay.data.length > 0;
   const overlayGetValueColor = hasOverlay && typeof overlay.getValueColor === 'function'
     ? overlay.getValueColor
@@ -5460,10 +5475,12 @@ function SVGChart({ data, dataKey, title, subtitle, color, formatY, formatToolti
   const iW=W-PL-PR, iH=H-PT-PB;
 
   const hasLines = lines && lines.length > 0;
-  const vals = data.map(d=>d[dataKey]);
-  // Include line values in Y scale
-  let minV = isBar ? 0 : Math.min(...vals);
-  let maxV = Math.max(...vals);
+  const vals = isBar
+    ? barSeries.flatMap(b => data.map(d => numOr(d[b.dataKey])))
+    : data.map(d=>d[dataKey]);
+  // Include line values in Y scale. Bars always include zero, their baseline.
+  let minV = isBar ? Math.min(0, ...vals) : Math.min(...vals);
+  let maxV = isBar ? Math.max(0, ...vals) : Math.max(...vals);
   if(hasLines) {
     lines.forEach(ln => {
       data.forEach(d => { if(d[ln.dataKey]!=null) { minV=Math.min(minV,d[ln.dataKey]); maxV=Math.max(maxV,d[ln.dataKey]); } });
@@ -5645,7 +5662,8 @@ function SVGChart({ data, dataKey, title, subtitle, color, formatY, formatToolti
       oVal = overlay.data[oc]?.[overlay.dataKey] ?? null;
     }
     const lineVals = hasLines ? lines.map(ln => d[ln.dataKey] ?? null) : [];
-    setTooltip({ x: xScale(closest), y: yScale(d[dataKey]), val: d[dataKey], date: d.date, label: d.label, oVal, lineVals, isExpanded: false });
+    const barVals = isGroupedBar ? barSeries.map(b => numOr(d[b.dataKey])) : null;
+    setTooltip({ x: xScale(closest), y: yScale(d[dataKey]), val: d[dataKey], date: d.date, label: d.label, oVal, lineVals, barVals, isExpanded: false });
   }, 32);
 
   const fmtTickDate = input => {
@@ -5721,7 +5739,8 @@ function SVGChart({ data, dataKey, title, subtitle, color, formatY, formatToolti
       oVal = overlay.data[oc]?.[overlay.dataKey] ?? null;
     }
     const lineVals = hasLines ? lines.map(ln => d[ln.dataKey] ?? null) : [];
-    setTooltip({ x: exScale(closest), y: eyScale(d[dataKey]), val: d[dataKey], date: d.date, label: d.label, oVal, lineVals, isExpanded: true });
+    const barVals = isGroupedBar ? barSeries.map(b => numOr(d[b.dataKey])) : null;
+    setTooltip({ x: exScale(closest), y: eyScale(d[dataKey]), val: d[dataKey], date: d.date, label: d.label, oVal, lineVals, barVals, isExpanded: true });
   }, 32);
 
   const eLinePaths = expandedGeom?.eLinePaths ?? [];
@@ -5775,11 +5794,23 @@ function SVGChart({ data, dataKey, title, subtitle, color, formatY, formatToolti
         ))}
         {fillGradient && !isBar && <path d={cAreaD} fill={`url(#${cGradId})`} clipPath={`url(#clip_${cGradId})`}/>}
         {!isBar && <path d={cPathD} fill="none" stroke={color} strokeWidth={strokeW} strokeLinejoin="round" strokeLinecap="round"/>}
-        {isBar && data.map((d,i) => {
-          const x = cXScale(i) - cBarW/2;
-          const barH = ((d[dataKey]-yMin)/yRange)*cIH;
-          return <rect key={i} x={x} y={cPT+cIH-barH} width={cBarW} height={Math.max(0,barH)} fill={color} rx="1" opacity={tooltip && tooltip.isExpanded===!!isExp && Math.abs(cXScale(i)-tooltip.x)<cBarW ? 1 : 0.7}/>;
-        })}
+        {isBar && (() => {
+          // A group of n bars spans a little more than one single bar, split evenly.
+          const n = barSeries.length;
+          const groupW = n > 1 ? cBarW * 1.6 : cBarW;
+          const w = groupW / n;
+          const y0 = cYScale(0);
+          return data.map((d,i) => {
+            const hovered = tooltip && tooltip.isExpanded===!!isExp && Math.abs(cXScale(i)-tooltip.x)<groupW;
+            return barSeries.map((b,k) => {
+              const v = numOr(d[b.dataKey]);
+              if(!v) return null;
+              const yv = cYScale(v);
+              return <rect key={i+'-'+k} x={cXScale(i) - groupW/2 + k*w} y={Math.min(y0, yv)} width={w} height={Math.abs(yv - y0)}
+                fill={v < 0 && b.negativeColor ? b.negativeColor : (b.color || color)} rx="1" opacity={hovered ? 1 : 0.7}/>;
+            });
+          });
+        })()}
         {hasOverlay && (!cOSegments.length
           ? <path d={cOPathD} fill="none" stroke={overlay.color} strokeWidth={isExp?2:1.5} strokeDasharray="4 3" strokeLinejoin="round" opacity="0.7"/>
           : cOSegments.map((seg, i) => (
@@ -5831,7 +5862,11 @@ function SVGChart({ data, dataKey, title, subtitle, color, formatY, formatToolti
     }}>
       <div style={{color:'var(--text-secondary)',fontSize:'.75rem',whiteSpace:'nowrap'}}>{tooltip.label || fmtDate(tooltip.date)}</div>
       <div style={{display:'flex',gap:'.75rem',textAlign:'right',flexWrap:'wrap',justifyContent:'flex-end'}}>
-        <div style={{color:color,fontFamily:'JetBrains Mono',fontWeight:600}}>{formatTooltip(tooltip.val)}</div>
+        {tooltip.barVals
+          ? tooltip.barVals.map((v,i) => (
+            <div key={'b'+i} style={{color:barSeries[i].color,fontFamily:'JetBrains Mono',fontWeight:600}}>{(barSeries[i].formatTooltip || formatTooltip)(v)}</div>
+          ))
+          : <div style={{color:(isBar && tooltip.val < 0 && barSeries[0]?.negativeColor) || color,fontFamily:'JetBrains Mono',fontWeight:600}}>{formatTooltip(tooltip.val)}</div>}
         {hasOverlay && tooltip.oVal !== null && <div style={{color:overlayGetValueColor(tooltip.oVal) || overlay.color,fontFamily:'JetBrains Mono',fontWeight:600,fontSize:'.75rem'}}>{overlay.formatTooltip(tooltip.oVal)}</div>}
         {hasLines && tooltip.lineVals && tooltip.lineVals.map((v,i) => v!=null ? (
           <div key={i} style={{color:lines[i].color,fontFamily:'JetBrains Mono',fontWeight:600,fontSize:'.75rem'}}>{lines[i].formatTooltip?lines[i].formatTooltip(v):formatTooltip(v)}</div>
@@ -5840,9 +5875,13 @@ function SVGChart({ data, dataKey, title, subtitle, color, formatY, formatToolti
     </div>
   ) : null;
 
-  const renderLegend = () => (hasOverlay || hasLines) ? (
+  const renderLegend = () => (hasOverlay || hasLines || isGroupedBar) ? (
     <div style={{display:'flex',gap:'1rem',justifyContent:'center',fontSize:'.6875rem',color:'var(--text-tertiary)',marginTop:'.25rem',flexWrap:'wrap'}}>
-      <span style={{display:'flex',alignItems:'center',gap:'.25rem'}}><span style={{width:12,height:2,background:color,display:'inline-block',borderRadius:1}}/> {title}</span>
+      {isGroupedBar
+        ? barSeries.map((b,i) => (
+          <span key={'b'+i} style={{display:'flex',alignItems:'center',gap:'.25rem'}}><span style={{width:8,height:8,background:b.color,display:'inline-block',borderRadius:1}}/> {b.label}</span>
+        ))
+        : <span style={{display:'flex',alignItems:'center',gap:'.25rem'}}><span style={{width:12,height:2,background:color,display:'inline-block',borderRadius:1}}/> {title}</span>}
       {hasOverlay && <span style={{display:'flex',alignItems:'center',gap:'.25rem',color:overlayLegendColor || 'var(--text-tertiary)'}}><span style={{width:12,height:2,background:overlayLegendColor || overlay.color,display:'inline-block',borderRadius:1,borderTop:'1px dashed '+(overlayLegendColor || overlay.color)}}/> {overlay.label}</span>}
       {hasLines && lines.map((ln,i) => (
         <span key={i} style={{display:'flex',alignItems:'center',gap:'.25rem'}}><span style={{width:12,height:2,background:ln.color,display:'inline-block',borderRadius:1,...(ln.dashed?{borderTop:'1px dashed '+ln.color,background:'transparent'}:{})}}/> {ln.label}</span>
@@ -11735,12 +11774,12 @@ function App() {
                 { key:'accumulatedBtc', label:'Accumulated BTC', desc:'Total BTC holdings over time with price overlay' },
                 { key:'costBasis', label:'Average Cost Basis', desc:'Running average cost per BTC' },
                 { key:'valueBasis', label:'Portfolio Value vs Cost Basis', desc:'Market value and cost basis over time' },
-                { key:'dca', label:'DCA Tracker', desc:'Buy amounts over time' },
+                { key:'dca', label:'DCA Tracker', desc:'Net amount invested (buys minus sells) over time' },
                 { key:'pl', label:'Realized vs Unrealized P&L', desc:'Profit & loss from sells and unrealized gains' },
                 { key:'waterfall', label:'BTC Flow Waterfall', desc:'BTC inflows and outflows for the selected period' },
                 { key:'feeBurn', label:'Cumulative Fee Burn', desc:'Total BTC lost to network and exchange fees' },
                 { key:'rewards', label:'Reward Income', desc:'Cumulative staking and earn rewards' },
-                { key:'monthly', label:'Monthly Summary', desc:'Monthly buy volume as bar chart' },
+                { key:'monthly', label:'Monthly Summary', desc:'Monthly buys and sells side by side' },
               ];
               const defMap = {};
               chartDefs.forEach(c => defMap[c.key] = c);
