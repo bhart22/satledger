@@ -126,6 +126,32 @@ check('the sample reward\'s Price is stored as a manual value at receipt', await
   const r = JSON.parse(localStorage.getItem('btc-tx-v2')).find(t => t.type === 'Reward');
   return r && r.usdValueAtReceipt === '5.320695' && r.usdValueSource === 'manual';`));
 
+// Two identical buys on one day used to collapse into one; the optional TimeUTC and
+// RewardCategory columns carry the time and category through, and a re-import is all duplicates.
+const timedCsv = [
+  'Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats,TimeUTC,RewardCategory',
+  '2025-03-01,Buy,Coinbase,,0.00100000,90000,0,90.00,,,false,14:05:09,',
+  '2025-03-01,Buy,Coinbase,,0.00100000,90000,0,90.00,,,false,14:05:09,',
+  '2025-03-02,Reward,Coinbase,,0.00005000,,,,,,false,08:00,Referral',
+].join('\n');
+const importText = (csv) => evaluate(`
+  const input=[...document.querySelectorAll('input[type=file]')].find(i=>i.accept.includes('.csv'));
+  const dt=new DataTransfer(); dt.items.add(new File([${JSON.stringify(csv)}],'timed.csv',{type:'text/csv'}));
+  input.files=dt.files; input.dispatchEvent(new Event('change',{bubbles:true})); return true;`);
+await importText(timedCsv);
+await wait(900);
+check('both identical buys reach the preview', (await clickByText('.*Import 3 Transactions')) === 'clicked');
+await wait(900);
+const timed = await evaluate(`return JSON.parse(localStorage.getItem('btc-tx-v2')).filter(t => t.date >= '2025-03-01');`);
+const timedBuys = timed.filter(t => t.type === 'Buy');
+check('both buys stored at their UTC time with distinct sequences',
+  timedBuys.length === 2 && timedBuys.every(t => t.datetimeUtc === '2025-03-01T14:05:09.000Z') && timedBuys[0].sequence !== timedBuys[1].sequence,
+  JSON.stringify(timedBuys.map(t => [t.datetimeUtc, t.sequence])));
+check('the reward keeps its category and time', timed.some(t => t.type === 'Reward' && t.rewardCategory === 'referral' && t.datetimeUtc === '2025-03-02T08:00:00.000Z'));
+await importText(timedCsv);
+await wait(900);
+check('re-importing the same file finds all 3 as duplicates', /All 3 transactions already exist/.test(await evaluate(`return document.querySelector('.toast')?.textContent || '';`)));
+
 // ── an edit made while signed out is still marked dirty ──────────────────────
 // queueDrivePush used to bail on !isSignedIn() BEFORE writing btc-pending-push, so an edit made
 // with no Drive token advanced btc-last-modified but left nothing marked dirty. The sync

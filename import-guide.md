@@ -49,15 +49,16 @@ your exchange exports, or follow the guide yourself in a spreadsheet.
 - Plain CSV, UTF-8, comma-separated, **one header row** followed by one row per transaction.
   The first line is always skipped as the header, even if it holds a transaction, so a file
   without a header silently loses its first row.
-- **Exactly 11 columns on every row, in this order** (header text is not checked, but use it):
+- **13 columns on every row, in this order** (header text is not checked, but use it):
 
 ```
-Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats
+Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats,TimeUTC,RewardCategory
 ```
 
-- Always emit all 11 columns, even when trailing ones are empty. A row with 9 or fewer columns
-  whose 8th column is text is read as a legacy layout and its fields shift — so never trim
-  trailing commas.
+- The last two columns are optional and may be left off entirely (files with 11 columns import
+  as before). If any row uses them, emit all 13 columns on every row.
+- Never trim trailing empty columns below 11: a row with 9 or fewer columns whose 8th column is
+  text is read as an older layout and its fields shift.
 - Put a field in double quotes if it contains a comma; escape a quote inside it as `""`.
 - **No line breaks inside any field** (the importer splits on newlines before parsing quotes).
 - **Numbers: plain decimals only.** No `$`, no thousands separators, no scientific notation,
@@ -68,16 +69,15 @@ Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats
   satoshis, divide by 100,000,000.
 - USD values: 2 decimals is fine.
 - File must be under 4 MB.
-- **Write the file directly; don't open and re-save it in Excel.** Excel saves `true` as
-  `TRUE`, which this importer reads as false. It also turns long numeric transaction IDs into
-  scientific notation and drops trailing zeros from amounts (`0.06000000` becomes `0.06`),
-  which defeats the duplicate check described in §5.
+- **Write the file directly; don't open and re-save it in Excel.** Excel turns long numeric
+  transaction IDs into scientific notation, which breaks the transaction-hash check in §5, and
+  may rewrite dates and amounts.
 
 ### Column reference
 
 | # | Column | Meaning |
 |---|--------|---------|
-| 1 | `Date` | The day of the transaction. **Use `YYYY-MM-DD`.** Interpreted as a **UTC** calendar day. (`MM/DD/YYYY` and `YYYYMMDD` are also accepted, but use ISO.) Time of day is not imported — see §5. |
+| 1 | `Date` | The day of the transaction. **Use `YYYY-MM-DD`.** Interpreted as a **UTC** calendar day. (`MM/DD/YYYY` and `YYYYMMDD` are also accepted, but use ISO.) |
 | 2 | `Type` | One of `Buy`, `Sell`, `Transfer`, `Reward`, `Consolidation` (see §3). |
 | 3 | `Wallet` | The wallet/exchange the BTC is in (Buy/Sell/Reward/Consolidation), or the **source** wallet (Transfer). |
 | 4 | `Wallet2` | **Transfer only:** the **destination** wallet. Leave blank for every other type. |
@@ -87,7 +87,9 @@ Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats
 | 8 | `TotalUSD` | Buy: total USD spent excluding the fee. Sell: total USD received before the fee. If given, it overrides `Amount × Price`. Blank for other types. |
 | 9 | `Notes` | Free text. Optional. |
 | 10 | `TxHash` | On-chain transaction id. Optional; most useful on Transfers and Consolidations. |
-| 11 | `ExcludeStats` | `true` or `false`, exactly as written: anything other than lowercase `true` counts as `false`. `true` keeps the BTC in balances but leaves the row out of cost basis and P&L. Default `false`. |
+| 11 | `ExcludeStats` | `true` or `false` (any case; anything else counts as `false`). `true` keeps the BTC in balances but leaves the row out of cost basis and P&L. Default `false`. |
+| 12 | `TimeUTC` | Optional. Time of day **in UTC** on the row's `Date`: `HH:MM` or `HH:MM:SS` (24-hour; a trailing `Z` or fraction of a second is fine). If blank, the row is placed at 12:00 UTC. An unreadable time makes the row unreadable rather than guessing. |
+| 13 | `RewardCategory` | Optional, **Reward rows only**: `Cash back`, `Referral`, `Interest` or `Other` (any case, or `cash_back`). Blank or anything else means `Cash back`. |
 
 ---
 
@@ -139,8 +141,8 @@ Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats
   If blank, the app uses that day's closing price instead, and marks the basis as estimated.
 - Leave `Fee`, `TotalUSD` and `Wallet2` blank.
 - Effect: `Wallet` + `Amount`; cost basis = `Amount × price on receipt`.
-- Imported rewards are categorized as "Cash back" by default; the user can change the category
-  in the app.
+- Set `RewardCategory` (`Cash back`, `Referral`, `Interest`, `Other`). Left blank, the reward
+  is categorized as "Cash back"; the user can change it in the app.
 
 ### `Consolidation` — combining UTXOs inside one wallet (sending to yourself)
 - Required: `Date`, `Wallet`, `Fee` (**BTC**).
@@ -167,20 +169,23 @@ skipped.
 
 ## 5. Dates, ordering and duplicates
 
-- **Dates are UTC days.** If the source gives local timestamps, convert to UTC first, then take
-  the date. (A trade at 9 pm US Eastern on Dec 31 is Jan 1 in UTC.)
-- Time of day is not imported: every row is placed at 12:00 UTC on its day. **Within the same
-  day, rows keep the order they appear in the file.** So sort the output by date, and within a
-  day put rows in the order they really happened — e.g. the Buy before the Transfer that moves
-  those coins, and the Transfer before a Sell from the destination wallet.
-- **Duplicate rule:** a row is skipped as a duplicate if another row (already in the app, or
-  earlier in the same file) has the same `Date` + `Type` + `Wallet` + `Amount` text. Two
-  genuinely separate identical buys on the same day in the same wallet would collapse into one.
-  If the source has such rows, combine them into one row (summing Amount, TotalUSD and Fee), and
-  mention it in Notes.
-- Re-importing the same file is safe: everything comes back as duplicates. The match is on the
-  **text** of Amount, so `0.06` and `0.06000000` are different rows. Keep the same formatting
-  in every file, or a re-import adds those rows a second time.
+- **Dates and times are UTC.** If the source gives local timestamps, convert to UTC first, then
+  split into `Date` and `TimeUTC`. (A trade at 9 pm US Eastern on Dec 31 is Jan 1, 02:00 UTC.)
+  The app shows the user's own time zone; it stores UTC.
+- **Give `TimeUTC` whenever the source has it.** Rows are ordered by time. Rows without a time
+  sit at 12:00 UTC, and rows at the same instant keep the order they appear in the file. So sort
+  the output by date and time, and within a day put untimed rows in the order they really
+  happened — e.g. the Buy before the Transfer that moves those coins, and the Transfer before a
+  Sell from the destination wallet.
+- **Duplicates:** each row is compared with the transactions already in the app on UTC date,
+  type, wallet and amount (compared in satoshis, so `0.06` and `0.06000000` are the same). Each
+  existing transaction can match only **one** row of the file, and a match also requires:
+  - the same `TimeUTC`, when both have one (a row without a time matches any time), and
+  - the same `TxHash`, when both have one.
+- So two real, identical buys on the same day **both import**: emit them as two rows (with
+  times if known). Re-importing the same file is safe: every row comes back as a duplicate.
+  And a later file with times dedupes against an earlier import of the same history without
+  them.
 
 ---
 
@@ -212,7 +217,8 @@ Work through the source data and, for each record:
 7. Put fees in the right **unit** for the type (USD for Buy/Sell, BTC for Transfer/Consolidation).
 8. Use one consistent name per wallet throughout (e.g. `Coinbase`, `Ledger Cold`, `Strike`).
 9. Keep all amounts positive, full precision, no formatting.
-10. Sort by UTC date, preserving real order within a day.
+10. Sort by UTC date and time, preserving real order within a day; fill `TimeUTC` when the
+    source has times.
 11. Before handing over the file, compute each wallet's running balance in date order using the
     effects in §3 and confirm **no wallet ever goes negative**, and that ending balances match
     what the user actually holds. Report any mismatch to the user rather than inventing rows
@@ -224,16 +230,19 @@ Work through the source data and, for each record:
 ## 8. The sample file, row by row
 
 ```
-Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats
-2024-01-15,Buy,Coinbase,,0.06000000,42500.00,7.50,2550.00,Weekly DCA buy,,false
-2024-02-03,Reward,Fold,,0.00012345,43100.00,,,Credit card cash back,,false
-2024-03-01,Transfer,Coinbase,Ledger Cold,0.04000000,,0.00002000,,Move to cold storage,1111…,false
-2024-04-10,Transfer,,Ledger Cold,0.01000000,,,,Received from outside (no known cost basis),2222…,false
-2024-05-20,Transfer,Ledger Cold,,0.00500000,,0.00001500,,Sent to a wallet I don't track,3333…,false
-2024-06-12,Consolidation,Ledger Cold,,,,0.00003100,,"Combined 6 UTXOs, low-fee window",4444…,false
-2024-08-08,Sell,Coinbase,,0.01000000,61000.00,3.05,610.00,Partial sale,,false
-2024-09-01,Buy,Strike,,0.00200000,58000.00,0,116.00,Bought for my nephew - keep out of P&L,,true
+Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats,TimeUTC,RewardCategory
+2024-01-15,Buy,Coinbase,,0.06000000,42500.00,7.50,2550.00,Weekly DCA buy,,false,14:32:05,
+2024-02-03,Reward,Fold,,0.00012345,43100.00,,,Credit card cash back,,false,,Cash back
+2024-03-01,Transfer,Coinbase,Ledger Cold,0.04000000,,0.00002000,,Move to cold storage,1111…,false,16:10:00,
+2024-04-10,Transfer,,Ledger Cold,0.01000000,,,,Received from outside (no known cost basis),2222…,false,,
+2024-05-20,Transfer,Ledger Cold,,0.00500000,,0.00001500,,Sent to a wallet I don't track,3333…,false,,
+2024-06-12,Consolidation,Ledger Cold,,,,0.00003100,,"Combined 6 UTXOs, low-fee window",4444…,false,,
+2024-08-08,Sell,Coinbase,,0.01000000,61000.00,3.05,610.00,Partial sale,,false,09:00:00,
+2024-09-01,Buy,Strike,,0.00200000,58000.00,0,116.00,Bought for my nephew - keep out of P&L,,true,,
 ```
+
+Some rows have a `TimeUTC` and some don't, to show both; a real file should give a time on
+every row whose source has one.
 
 1. **Buy** 0.06 BTC on Coinbase at $42,500: $2,550 spent + $7.50 USD fee → basis $2,557.50.
 2. **Reward** of 12,345 sats into Fold, valued at $43,100/BTC (Price could be left blank).
@@ -293,8 +302,8 @@ quantity until the row is expanded. What works:
 
 - **Buys and sells:** Robinhood's official Crypto Trading API, with a **read-only** key the user
   creates. `GET /api/v1/crypto/trading/orders/?symbol=BTC-USD` returns every order, including
-  recurring buys; follow the `next` link to page through. Use `created_at` (convert to a UTC
-  day), `side`, `state` (keep only `filled`), `filled_asset_quantity` and `average_price`.
+  recurring buys; follow the `next` link to page through. Use `created_at` (convert to UTC and
+  split into `Date` and `TimeUTC`), `side`, `state` (keep only `filled`), `filled_asset_quantity` and `average_price`.
   Run this as a script on the user's own computer. Never put an API key into SatLedger or into
   the CSV.
 - **Transfers and rewards** are not in that API. Copy them from History (types "Crypto

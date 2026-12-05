@@ -24,6 +24,7 @@ globalThis.crypto ??= (await import('node:crypto')).webcrypto;
 
 const exported = ['normalizeDate','isRealDate','numOr','newTxId','ensureTxIds','toBase64',
   'fromBase64','canonicalTxType','renameWalletInTransactions','countWalletReferences','unregisteredImportWallets',
+  'csvDatetimeUtc','csvRewardCategory','parseSatLedgerCsvRow','dedupeImportRows',
   'fmtDate','todayLocal','fillDailyPriceGaps','pruneCachedPrices','dailyClosesFromCandles','safeSetItem','VALID_TX_TYPES',
   'addDaysUTC','listDaysUTC','toEpochDay','fromEpochDay','dayKeyUTC','rangeCutoff','CHART_RANGES',
   'sellFromCostPool','parseCoinLedgerRows','nextCommitStamp','txEffectOnWallet',
@@ -123,6 +124,56 @@ eq(H.renameWalletInTransactions(txs, 'Kraken', 'Kraken') === txs, true, 'no-op r
 eq(H.renameWalletInTransactions(txs, '', 'X') === txs, true, 'empty source is a no-op');
 eq(H.countWalletReferences(txs, 'Kraken'), 3, 'countWalletReferences counts both fields');
 eq(H.countWalletReferences(txs, 'Nope'), 0, 'countWalletReferences unknown');
+
+// ── SatLedger CSV rows: optional TimeUTC and RewardCategory columns ─────────
+eq(H.csvDatetimeUtc('2024-01-15', ''), '', 'blank time: no datetime');
+eq(H.csvDatetimeUtc('2024-01-15', '14:32'), '2024-01-15T14:32:00.000Z', 'HH:MM');
+eq(H.csvDatetimeUtc('2024-01-15', '9:05:07'), '2024-01-15T09:05:07.000Z', 'H:MM:SS');
+eq(H.csvDatetimeUtc('2024-01-15', '23:59:59.5Z'), '2024-01-15T23:59:59.500Z', 'fraction and Z');
+eq(H.csvDatetimeUtc('2024-01-15', '24:00'), null, 'hour out of range rejects');
+eq(H.csvDatetimeUtc('2024-01-15', '2pm'), null, 'unreadable time rejects');
+eq(H.csvRewardCategory('Referral'), 'referral', 'category by label');
+eq(H.csvRewardCategory('Cash back'), 'cash_back', 'label with a space');
+eq(H.csvRewardCategory('cash_back'), 'cash_back', 'category by key');
+eq(H.csvRewardCategory('bonus'), '', 'unknown category: default applies');
+{
+  const row = (...c) => H.parseSatLedgerCsvRow(c);
+  const base = ['2024-01-15','Buy','Robinhood','','0.00100000','42000','0','42.00','note','','false'];
+  eq(row(...base), { date:'2024-01-15', type:'Buy', wallet:'Robinhood', wallet2:'', amount:'0.00100000', price:'42000',
+    fee:'0', totalUsd:'42.00', notes:'note', txhash:'', excludeStats:false }, '11 columns read as before');
+  eq(row(...base.slice(0, 10), 'TRUE').excludeStats, true, 'ExcludeStats accepts Excel TRUE');
+  eq(row(...base, '14:32:05').datetimeUtc, '2024-01-15T14:32:05.000Z', 'TimeUTC column sets the instant');
+  eq(row(...base, 'noon'), null, 'an unreadable TimeUTC rejects the row');
+  eq(row(...base, '', 'Referral').rewardCategory, undefined, 'category only applies to rewards');
+  const reward = row('2024-02-03','Reward','Robinhood','','0.00012345','43100','','','','','false','','Referral');
+  eq([reward.rewardCategory, reward.usdValueAtReceipt, reward.usdValueSource], ['referral','5.320695','manual'], 'reward: category and stated value');
+  eq(row('2024-02-03','Reward','Fold','','0.0001','','','','','','false','','').rewardCategory, undefined, 'blank category left for the default');
+  eq(row('01/15/2024','Buy','A','','0.1','40000','','old note','hash'),
+    { date:'2024-01-15', type:'Buy', wallet:'A', wallet2:'', amount:'0.1', price:'40000', fee:'', totalUsd:'', notes:'old note', txhash:'hash', excludeStats:false },
+    'old 9-column layout without TotalUSD');
+  eq(row('2024-01-15','Fee','A','','0.1','1'), null, 'unknown type rejects');
+  eq(row('2024-01-15','Buy','A','','0','1'), null, 'zero amount rejects');
+}
+// ── dedupeImportRows ────────────────────────────────────────────────────────
+{
+  const b = (o) => ({ date:'2024-03-01', type:'Buy', wallet:'RH', amount:'0.001', txhash:'', ...o });
+  const ids = r => r.rows.map(x => x.id);
+  eq(ids(H.dedupeImportRows([], [b({id:1}), b({id:2})])), [1, 2], 'two identical buys in one file both import');
+  eq(H.dedupeImportRows([b({}), b({})], [b({id:1}), b({id:2})]).dupeCount, 2, 're-importing that file: both duplicates');
+  eq(ids(H.dedupeImportRows([b({})], [b({id:1}), b({id:2}), b({id:3})])), [2, 3], 'each existing row absorbs one incoming row');
+  eq(H.dedupeImportRows([b({ amount:'0.00100000' })], [b({ id:1, amount:'0.001' })]).dupeCount, 1, 'amounts compare in sats, not text');
+  eq(H.dedupeImportRows([b({ date:'2024-03-01' })], [b({ id:1, date:'03/01/2024' })]).dupeCount, 1, 'dates compare normalized');
+  const at = t => ({ datetimeUtc: `2024-03-01T${t}.000Z` });
+  eq(ids(H.dedupeImportRows([b(at('09:00:00'))], [b({ id:1, ...at('15:00:00') })])), [1], 'different real times: not a duplicate');
+  eq(H.dedupeImportRows([b(at('09:00:00'))], [b({ id:1, ...at('09:00:00') })]).dupeCount, 1, 'same real time: duplicate');
+  eq(H.dedupeImportRows([b(at('12:00:00'))], [b({ id:1, ...at('15:00:00') })]).dupeCount, 1, 'noon placeholder matches any time');
+  eq(H.dedupeImportRows([b(at('09:00:00'))], [b({ id:1 })]).dupeCount, 1, 'an untimed row matches a timed one');
+  eq(ids(H.dedupeImportRows([b(at('12:00:00')), b(at('09:00:00'))], [b({ id:1, ...at('09:00:00') }), b({ id:2, ...at('15:00:00') })])), [],
+    'exact time is matched first, so the placeholder is left for the other row');
+  eq(ids(H.dedupeImportRows([b({ txhash:'aa' })], [b({ id:1, txhash:'bb' })])), [1], 'different hashes: not a duplicate');
+  eq(H.dedupeImportRows([b({ txhash:'AA' })], [b({ id:1, txhash:'aa' })]).dupeCount, 1, 'hash compare ignores case');
+  eq(ids(H.dedupeImportRows([b({})], [b({ id:1, wallet:'Ledger' }), b({ id:2, type:'Sell' })])), [1, 2], 'wallet and type are part of the match');
+}
 
 // ── unregisteredImportWallets ───────────────────────────────────────────────
 {

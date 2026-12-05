@@ -172,6 +172,14 @@ Sync has a history of silent data loss; keep these invariants when touching it:
   Changing the version means a new filename in `CHART_LIBRARY_SRC`, `sw.js` `OPTIONAL_URLS` and
   a `CACHE_NAME` bump.
 
+## Public import guide
+
+`import-guide.md`, `sample-import.csv` and `llms.txt` at the repo root are served as-is and are
+how people (and their AI assistants) build CSV files for the importer. They document the rules in
+`parseSatLedgerCsvRow` and `dedupeImportRows` (helper region), so any change to CSV parsing or
+duplicate matching updates the guide in the same commit. The browser test imports
+`sample-import.csv`, so the sample must stay importable.
+
 ## Conventions
 
 - Commit messages: a subject line, then prose paragraphs explaining the defect and the reasoning

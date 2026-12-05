@@ -2312,6 +2312,83 @@ const countWalletReferences = (txs, name) =>
 // exchange). `conflict` names a wallet that differs only in capitalization, from the existing
 // wallets or from an earlier new name: names are unique case-insensitively, so it can't be
 // registered and is left for Settings → Wallets to merge.
+// ─── SatLedger CSV rows ──────────────────────────────────────────────────────────
+// The SatLedger CSV is positional (header text is ignored), documented in /import-guide.md;
+// keep that guide in step with any change here. Columns:
+//   0 Date, 1 Type, 2 Wallet, 3 Wallet2, 4 Amount, 5 Price, 6 Fee, 7 TotalUSD, 8 Notes,
+//   9 TxHash, 10 ExcludeStats, 11 TimeUTC (optional), 12 RewardCategory (optional)
+// A row of 9 or fewer columns whose 8th is text is the older layout without TotalUSD.
+const CSV_TIME_RE = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?Z?$/i;
+// TimeUTC on the row's UTC date → datetimeUtc. '' for a blank cell, null for an unreadable one
+// (which rejects the row: placing it at noon instead would quietly misorder the day).
+const csvDatetimeUtc = (date, text) => {
+  const raw = String(text || '').trim();
+  if(!raw) return '';
+  const m = raw.match(CSV_TIME_RE);
+  if(!m || !date) return null;
+  const h = +m[1], mi = +m[2], s = m[3] ? +m[3] : 0, ms = m[4] ? +m[4].padEnd(3, '0') : 0;
+  if(h > 23 || mi > 59 || s > 59) return null;
+  const p2 = n => String(n).padStart(2, '0');
+  return `${date}T${p2(h)}:${p2(mi)}:${p2(s)}.${String(ms).padStart(3, '0')}Z`;
+};
+// A reward category by key or label, any case ("Referral", "cash_back", "Cash back"); '' if
+// blank or unknown, which leaves the usual cash_back default to apply.
+const csvRewardCategory = text => {
+  const t = String(text || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return REWARD_CATEGORIES.includes(t) ? t : '';
+};
+// One split CSV row → a transaction without an id, or null when it can't be read.
+const parseSatLedgerCsvRow = cols => {
+  if(!Array.isArray(cols) || cols.length < 6) return null;
+  const d = normalizeDate(cols[0]);
+  const type = canonicalTxType(cols[1]);
+  if(!d || !type) return null;
+  if(type !== 'Consolidation' && !(numOr(cols[4], 0) > 0)) return null;
+  const tx = { date:d, type, wallet:(cols[2]||'').trim(), wallet2:(cols[3]||'').trim(), amount:cols[4], price:cols[5],
+    fee:cols[6]||'', totalUsd:cols[7]||'', notes:cols[8]||'', txhash:cols[9]||'',
+    // Any case: Excel writes TRUE
+    excludeStats:/^true$/i.test(String(cols[10]||'').trim()) };
+  if(cols.length <= 9 && cols[7] && isNaN(parseFloat(cols[7]))) {
+    tx.totalUsd = ''; tx.notes = cols[7]||''; tx.txhash = cols[8]||''; tx.excludeStats = false;
+    return withStatedRewardValue(tx);
+  }
+  const at = csvDatetimeUtc(d, cols[11]);
+  if(at === null) return null;
+  if(at) tx.datetimeUtc = at;
+  if(type === 'Reward') { const cat = csvRewardCategory(cols[12]); if(cat) tx.rewardCategory = cat; }
+  return withStatedRewardValue(tx);
+};
+// Which incoming rows are already in the ledger. Matched as a multiset on (UTC date, type,
+// wallet, amount in sats): each existing row can absorb ONE incoming row, so re-importing a
+// file is still all duplicates, while two genuinely identical buys in one file both import (a
+// plain key set used to collapse them, and to dedupe rows within the file). A pair is not a
+// match when both carry different real times, or different transaction hashes. An existing
+// row at the noon placeholder matches any time, so a timed file dedupes against an older
+// untimed import of the same history. → { rows, dupeCount }
+const dedupeImportRows = (existing, incoming) => {
+  const key = tx => `${normalizeDate(tx.date)}|${tx.type}|${String(tx.wallet||'').trim()}|${toSatsInt(tx.amount)}`;
+  const timeOf = tx => (tx.datetimeUtc && !String(tx.datetimeUtc).endsWith(NOON_UTC_SUFFIX)) ? Date.parse(tx.datetimeUtc) : null;
+  const pool = new Map();
+  for(const tx of existing || []) {
+    if(!tx) continue;
+    const k = key(tx);
+    if(!pool.has(k)) pool.set(k, []);
+    pool.get(k).push({ t: timeOf(tx), hash: String(tx.txhash||'').trim().toLowerCase() });
+  }
+  const rows = [];
+  let dupeCount = 0;
+  for(const tx of incoming || []) {
+    const cands = pool.get(key(tx)) || [];
+    const t = timeOf(tx), hash = String(tx.txhash||'').trim().toLowerCase();
+    const fits = c => !(hash && c.hash && hash !== c.hash) && (t === null || c.t === null || c.t === t);
+    // Prefer an exact time match, so a timed row doesn't use up an untimed one another needs
+    let i = t === null ? -1 : cands.findIndex(c => c.t === t && fits(c));
+    if(i < 0) i = cands.findIndex(fits);
+    if(i >= 0) { cands.splice(i, 1); dupeCount++; }
+    else rows.push(tx);
+  }
+  return { rows, dupeCount };
+};
 const unregisteredImportWallets = (rows, wallets) => {
   const exact = new Set(), byLower = new Map();
   (wallets || []).forEach(w => {
@@ -10442,13 +10519,9 @@ function App() {
         result.push(current.trim());
         return result;
       };
-      const imported=[];
-      // Dedup helper: build set of existing transaction keys.
-      // Deliberately NOT keyed on id — every imported row would be unique and dedupe would
-      // silently stop working.
-      const txKey = (tx) => `${tx.date}|${tx.type}|${tx.wallet}|${tx.amount}`;
-      const existingKeys = new Set(transactions.map(txKey));
-      let dupeCount = 0;
+      // Parsed rows are collected first, then matched against the ledger as a whole by
+      // dedupeImportRows (never by id: every imported row would be unique).
+      const parsed = [];
       let badCount = 0;
       const clRows = [];
       for(let i=1;i<lines.length;i++) {
@@ -10458,37 +10531,19 @@ function App() {
           // Collected and parsed as a whole below: Withdrawal/Deposit pairs span two rows.
           clRows.push(cols);
         } else {
-          if(cols.length<6) { badCount++; continue; }
-          // Same gate as the JSON path. Previously this branch stored date/type/amount
-          // verbatim, so an MM/DD/YYYY date broke fmtDate, sorting and the year filter — and
-          // could never match the dedupe key, so re-importing a file doubled the ledger.
-          const d = normalizeDate(cols[0]);
-          const type = canonicalTxType(cols[1]);
-          if(!d || !type) { badCount++; continue; }
-          if(type!=='Consolidation' && !(numOr(cols[4], 0) > 0)) { badCount++; continue; }
-          const newTx = {id:newTxId(),date:d,type,wallet:(cols[2]||'').trim(),wallet2:(cols[3]||'').trim(),amount:cols[4],price:cols[5],fee:cols[6]||'',totalUsd:cols[7]||'',notes:cols[8]||'',txhash:cols[9]||'',excludeStats:cols[10]==='true'};
-          // Backward compat: old format had notes at index 7 and txhash at 8 (no totalUsd)
-          // Detect by checking if cols[7] looks like a number (totalUsd) or text (notes)
-          if(cols.length<=9 && cols[7] && isNaN(parseFloat(cols[7]))) {
-            newTx.totalUsd = '';
-            newTx.notes = cols[7]||'';
-            newTx.txhash = cols[8]||'';
-            newTx.excludeStats = false;
-          }
-          if(existingKeys.has(txKey(newTx))) { dupeCount++; continue; }
-          existingKeys.add(txKey(newTx));
-          imported.push(withStatedRewardValue(newTx));
+          // Same date gate as the JSON path, so an MM/DD/YYYY date is normalized before it
+          // reaches sorting, the year filter and the dedupe match.
+          const row = parseSatLedgerCsvRow(cols);
+          if(!row) { badCount++; continue; }
+          parsed.push({ ...row, id: newTxId() });
         }
       }
       if(isCL) {
         const { txs, bad } = parseCoinLedgerRows(clRows);
         badCount += bad;
-        for(const newTx of txs) {
-          if(existingKeys.has(txKey(newTx))) { dupeCount++; continue; }
-          existingKeys.add(txKey(newTx));
-          imported.push(newTx);
-        }
+        parsed.push(...txs);
       }
+      const { rows: imported, dupeCount } = dedupeImportRows(transactions, parsed);
       if(imported.length) {
         const newWallets = unregisteredImportWallets(imported, walletsRef.current).map(e => ({
           ...e, register: !e.conflict, type: e.traded ? 'Exchange' : 'Wallet', lotMethod: DEFAULT_LOT_METHOD,
