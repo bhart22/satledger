@@ -37,7 +37,7 @@ A personal Bitcoin portfolio tracker that runs entirely in your browser. No serv
 ### Data & Privacy
 - **100% client-side** — All data stored in browser localStorage
 - **Google Drive sync** — Optional backup and cross-device sync using Drive's appDataFolder (only this app can access it). A recovery snapshot is kept before anything replaces local data, and can be downloaded or restored from **Export → Recovery Snapshot**. If both devices changed independently, you're asked which copy to keep rather than one silently winning
-- **Inheritance vault** — Store encrypted notes (seed phrases, instructions) protected by a passphrase (AES-256-GCM, PBKDF2-SHA256 at 600k iterations)
+- **Inheritance vault** — Store encrypted inheritance instructions (not seed phrases) protected by a passphrase (AES-256-GCM, PBKDF2-SHA256 at 600k iterations)
 - **Hide values** — One-click privacy toggle blurs all financial data (BTC price charts remain visible)
 - **Export** — Full JSON backup/restore and CoinLedger-compatible CSV for tax reporting
 - **Hardened delivery** — Content-Security-Policy, version-pinned CDN scripts with Subresource Integrity, OAuth tokens kept in sessionStorage only

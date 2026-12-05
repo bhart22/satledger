@@ -79,6 +79,50 @@ await wait(1200);
 const wtext = await evaluate(`return document.body.innerText;`);
 check('orphaned wallet name is reported', /Unregistered Wallet Names/i.test(wtext) && /Krakn/.test(wtext));
 
+// ── CSV import offers to register new wallet names ───────────────────────────
+// A first import used to leave every wallet unregistered, so Holdings read 0 and the import
+// looked like it had failed. The preview now lists new names with a type and lot method.
+// Uses the published sample CSV, so the guide's example stays importable.
+console.log('\n[CSV import registers new wallets]');
+await seed({ 'btc-tx-v2': [tx({ wallet:'Coinbase', date:'2023-01-01' })],
+             'btc-wallets': [{ id:'w1', name:'Coinbase', type:'Exchange', address:'' }] });
+await reload();
+await clickByText('Settings');
+await wait(600);
+const sampleCsv = readFileSync(join(REPO_ROOT, 'sample-import.csv'), 'utf8');
+check('import file input present', await evaluate(`
+  const input=[...document.querySelectorAll('input[type=file]')].find(i=>i.accept.includes('.csv'));
+  if(!input) return false;
+  const dt=new DataTransfer(); dt.items.add(new File([${JSON.stringify(sampleCsv)}],'sample.csv',{type:'text/csv'}));
+  input.files=dt.files; input.dispatchEvent(new Event('change',{bubbles:true})); return true;`));
+await wait(900);
+const newWalletNames = await evaluate(`
+  return [...document.querySelectorAll('#import-new-wallets input[type=checkbox]')].map(c=>c.getAttribute('aria-label'));`);
+check('preview lists only the unregistered names',
+  JSON.stringify(newWalletNames) === JSON.stringify(['Add Fold as a wallet','Add Ledger Cold as a wallet','Add Strike as a wallet']),
+  JSON.stringify(newWalletNames));
+check('preview defaults: Strike (bought there) is an Exchange, Ledger Cold a Wallet', await evaluate(`
+  const sel=l=>document.querySelector('#import-new-wallets select[aria-label="'+l+'"]')?.value;
+  return sel('Type for Strike')==='Exchange' && sel('Type for Ledger Cold')==='Wallet';`));
+await evaluate(`
+  const s=document.querySelector('#import-new-wallets select[aria-label="Lot method for Ledger Cold"]');
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,'FIFO');
+  s.dispatchEvent(new Event('change',{bubbles:true}));
+  document.querySelector('#import-new-wallets input[aria-label="Add Strike as a wallet"]').click();
+  return 1;`);
+await wait(200);
+check('import confirmed', (await clickByText('.*Import 8 Transactions')) === 'clicked');
+await wait(900);
+const afterImport = await evaluate(`return { w: JSON.parse(localStorage.getItem('btc-wallets')), n: JSON.parse(localStorage.getItem('btc-tx-v2')).length };`);
+const byName = Object.fromEntries(afterImport.w.map(w => [w.name, w]));
+check('all 8 sample rows imported', afterImport.n === 9, String(afterImport.n));
+check('checked names became wallets, unchecked did not',
+  !!byName['Ledger Cold'] && !!byName['Fold'] && !byName['Strike'] && afterImport.w.length === 3, Object.keys(byName).join(','));
+check('chosen lot method stored with a dated "created" history entry',
+  byName['Ledger Cold']?.lotMethod === 'FIFO' && byName['Ledger Cold']?.lotMethodHistory?.[0]?.method === 'FIFO'
+  && byName['Ledger Cold']?.lotMethodHistory?.[0]?.source === 'created' && byName['Fold']?.lotMethod === 'HIFO');
+check('new wallet ids are unique', new Set(afterImport.w.map(w => w.id)).size === afterImport.w.length);
+
 // ── an edit made while signed out is still marked dirty ──────────────────────
 // queueDrivePush used to bail on !isSignedIn() BEFORE writing btc-pending-push, so an edit made
 // with no Drive token advanced btc-last-modified but left nothing marked dirty. The sync
@@ -642,6 +686,32 @@ await wait(300);
 check('Reward shows the USD value and category fields', await evaluate(`return !!document.getElementById('tx-usd-value') && !!document.getElementById('tx-reward-cat');`));
 await press('Escape', 'Escape');
 await wait(400);
+
+// ── "N with an estimated basis" says which lots ──────────────────────────────
+console.log('\n[harvest estimated lots]');
+await seed({
+  'btc-tx-v2': [
+    tx({ id:'e1', date:'2024-01-01', datetimeUtc:'2024-01-01T12:00:00.000Z', sequence:1, wallet:'Bitkey', amount:'1', price:'100000', totalUsd:'100000' }),
+    tx({ id:'e2', date:'2024-02-01', datetimeUtc:'2024-02-01T12:00:00.000Z', sequence:1, type:'Reward', wallet:'Bitkey', amount:'0.1', price:'', totalUsd:'',
+         usdValueAtReceipt:'9000', usdValueSource:'estimated_backfill', rewardCategory:'cash_back' }),
+  ],
+  'btc-wallets': [{ id:'w9', name:'Bitkey', type:'Wallet', address:'' }, ...WALLETS],
+});
+await reload();
+await clickByText('Harvest');
+await wait(600);
+await setField('harvest-price', '60000');
+await wait(300);
+check('the overview names the estimated count as a link', await evaluate(`return /1 with an estimated basis/.test(document.getElementById('harvest-estimated-link')?.innerText || '');`));
+await evaluate(`document.getElementById('harvest-estimated-link').click(); return 1;`);
+await wait(400);
+const estRows = await evaluate(`return [...document.querySelectorAll('#harvest-lots-table tbody tr')].map(r => r.innerText.replace(/\\s+/g,' ').trim());`);
+check('the link opens the wallet showing only the estimated lot',
+  (await evaluate(`return document.getElementById('harvest-wallet')?.value;`)) === 'Bitkey' && estRows.length === 1 && /Reward/i.test(estRows[0]) && /View/.test(estRows[0]), JSON.stringify(estRows));
+await evaluate(`document.getElementById('harvest-estimated-link').click(); return 1;`);
+await wait(300);
+check('clicking it again shows every lot', (await evaluate(`return document.querySelectorAll('#harvest-lots-table tbody tr').length;`)) === 2);
+check('the price field explains bid vs market', await evaluate(`return /bid/.test(document.getElementById('harvest-price-note')?.innerText || '');`));
 
 // ── lot identification records ───────────────────────────────────────────────
 console.log('\n[lot records]');

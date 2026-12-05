@@ -1,0 +1,9 @@
+Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats
+2024-01-15,Buy,Coinbase,,0.06000000,42500.00,7.50,2550.00,Weekly DCA buy,,false
+2024-02-03,Reward,Fold,,0.00012345,43100.00,,,Credit card cash back,,false
+2024-03-01,Transfer,Coinbase,Ledger Cold,0.04000000,,0.00002000,,Move to cold storage,1111111111111111111111111111111111111111111111111111111111111111,false
+2024-04-10,Transfer,,Ledger Cold,0.01000000,,,,Received from outside (no known cost basis),2222222222222222222222222222222222222222222222222222222222222222,false
+2024-05-20,Transfer,Ledger Cold,,0.00500000,,0.00001500,,Sent to a wallet I don't track,3333333333333333333333333333333333333333333333333333333333333333,false
+2024-06-12,Consolidation,Ledger Cold,,,,0.00003100,,"Combined 6 UTXOs, low-fee window",4444444444444444444444444444444444444444444444444444444444444444,false
+2024-08-08,Sell,Coinbase,,0.01000000,61000.00,3.05,610.00,Partial sale,,false
+2024-09-01,Buy,Strike,,0.00200000,58000.00,0,116.00,Bought for my nephew - keep out of P&L,,true

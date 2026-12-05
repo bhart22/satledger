@@ -1,0 +1,14 @@
+# SatLedger
+
+> SatLedger (https://satledger.com) is a free Bitcoin-only portfolio tracker that runs entirely in the browser. There is no account and no server: data stays in the browser's local storage, with optional sync to the user's own Google Drive. The app page (/app) is rendered by JavaScript, so fetch the plain-text documents below instead of the app itself.
+
+## Importing transactions
+
+- [CSV import format guide](https://satledger.com/import-guide.md): how to convert exchange and wallet history into a CSV that SatLedger imports. It covers the 11 columns, the five transaction types, transfers between the user's own wallets, dates, duplicates, a post-import checklist and Robinhood specifics. Written for AI assistants.
+- [Sample CSV](https://satledger.com/sample-import.csv): one row of every transaction type, in the exact layout the importer expects.
+
+## Other pages
+
+- [Home](https://satledger.com/): features overview
+- [Privacy policy](https://satledger.com/privacy.html)
+- [Terms](https://satledger.com/terms.html)

@@ -16,3 +16,12 @@
   Cache-Control: no-cache
 /version.json
   Cache-Control: no-store
+
+# Plain-text documents for people and AI fetch tools. Served as text/plain so browsers show the
+# guide instead of downloading it.
+/import-guide.md
+  Content-Type: text/plain; charset=utf-8
+/llms.txt
+  Content-Type: text/plain; charset=utf-8
+/sample-import.csv
+  Content-Type: text/csv; charset=utf-8

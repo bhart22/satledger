@@ -23,7 +23,7 @@ globalThis.localStorage = {
 globalThis.crypto ??= (await import('node:crypto')).webcrypto;
 
 const exported = ['normalizeDate','isRealDate','numOr','newTxId','ensureTxIds','toBase64',
-  'fromBase64','canonicalTxType','renameWalletInTransactions','countWalletReferences',
+  'fromBase64','canonicalTxType','renameWalletInTransactions','countWalletReferences','unregisteredImportWallets',
   'fmtDate','todayLocal','fillDailyPriceGaps','pruneCachedPrices','dailyClosesFromCandles','safeSetItem','VALID_TX_TYPES',
   'addDaysUTC','listDaysUTC','toEpochDay','fromEpochDay','dayKeyUTC','rangeCutoff','CHART_RANGES',
   'sellFromCostPool','parseCoinLedgerRows','nextCommitStamp','txEffectOnWallet',
@@ -123,6 +123,28 @@ eq(H.renameWalletInTransactions(txs, 'Kraken', 'Kraken') === txs, true, 'no-op r
 eq(H.renameWalletInTransactions(txs, '', 'X') === txs, true, 'empty source is a no-op');
 eq(H.countWalletReferences(txs, 'Kraken'), 3, 'countWalletReferences counts both fields');
 eq(H.countWalletReferences(txs, 'Nope'), 0, 'countWalletReferences unknown');
+
+// ── unregisteredImportWallets ───────────────────────────────────────────────
+{
+  const known = [{ name: 'Coinbase' }, { name: 'Old Exchange', archived: true }];
+  const rows = [
+    { type: 'Buy', wallet: 'Robinhood', wallet2: '' },
+    { type: 'Buy', wallet: 'Robinhood', wallet2: '' },
+    { type: 'Transfer', wallet: 'Robinhood', wallet2: 'Cold Wallet' },
+    { type: 'Transfer', wallet: 'Coinbase', wallet2: 'Old Exchange' },
+    { type: 'Reward', wallet: 'coinbase', wallet2: '' },
+    { type: 'Transfer', wallet: '', wallet2: 'cold wallet' },
+    { type: 'Sell', wallet: ' Robinhood ', wallet2: '' },
+  ];
+  eq(H.unregisteredImportWallets(rows, known), [
+    { name: 'Robinhood', count: 4, traded: true, conflict: null },
+    { name: 'Cold Wallet', count: 1, traded: false, conflict: null },
+    { name: 'coinbase', count: 1, traded: false, conflict: 'Coinbase' },
+    { name: 'cold wallet', count: 1, traded: false, conflict: 'Cold Wallet' },
+  ], 'unregisteredImportWallets: new names in file order, archived count as known, case-only clashes flagged');
+  eq(H.unregisteredImportWallets([{ type: 'Buy', wallet: 'Coinbase' }], known), [], 'unregisteredImportWallets: nothing new');
+  eq(H.unregisteredImportWallets(rows.slice(0, 1), []), [{ name: 'Robinhood', count: 1, traded: true, conflict: null }], 'unregisteredImportWallets: no wallets yet');
+}
 
 // ── fillDailyPriceGaps ──────────────────────────────────────────────────────
 const filled = H.fillDailyPriceGaps({'2024-01-02': 10, '2024-01-05': 20}, '2024-01-01', '2024-01-06');

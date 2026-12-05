@@ -49,6 +49,7 @@
 
     const GDriveSync = {
       tokenClient: null,
+      loginHint: null, // email of the account last synced with (silent grants only)
       accessToken: null,
       tokenExpiry: null,
       fileId: null,
@@ -135,8 +136,12 @@
             resolve(resp.access_token);
           };
           this.tokenClient.error_callback = (err) => { this._clearToken(); reject(err); };
-          // Use prompt:'' for silent, prompt:'consent' for interactive
-          this.tokenClient.requestAccessToken({ prompt: interactive ? 'consent' : '' });
+          // Use prompt:'' for silent, prompt:'consent' for interactive. A silent grant names the
+          // account last synced with, so a browser signed in to several Google accounts doesn't
+          // pick another one. Interactive sign-in gets no hint: it must stay free to switch.
+          const opts = { prompt: interactive ? 'consent' : '' };
+          if(!interactive && this.loginHint) opts.login_hint = this.loginHint;
+          this.tokenClient.requestAccessToken(opts);
         });
       },
 
@@ -168,6 +173,17 @@
           });
         }
         return r;
+      },
+
+      // Which Google account the token belongs to. The only scope is drive.appdata, which
+      // OAuth userinfo refuses, but Drive's about endpoint answers it. Returns null on failure.
+      async fetchAccount() {
+        const r = await this._fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress%2CdisplayName)');
+        if(!r.ok) return null;
+        const body = await r.json();
+        const u = body && body.user;
+        if(!u || !u.emailAddress) return null;
+        return { email: u.emailAddress, name: u.displayName || '' };
       },
 
       async findFile() {
@@ -1218,7 +1234,7 @@ function useThrottledCallback(fn, delay) {
 // Two versions on purpose: APP_VERSION is what the UI shows, BACKUP_SCHEMA_VERSION is a
 // data contract read by importers. Collapsing them guarantees pain at the first real
 // migration. Keep APP_VERSION in sync with the footer in index.html.
-const APP_VERSION = '5.3';
+const APP_VERSION = '6.0';
 const BACKUP_SCHEMA_VERSION = 2;
 const HISTORICAL_PRICE_CACHE_KEY = 'btc-price-history-v1';
 // Earliest daily candle Coinbase Exchange has for BTC-USD (checked against the API).
@@ -1600,6 +1616,9 @@ const backfillRewardUsd = (list, prices) => {
 // price) is kept so BTC totals still add up, but is flagged noBasis and never harvested.
 const LOT_METHODS = ['FIFO','HIFO'];
 const DEFAULT_LOT_METHOD = 'HIFO';
+// Shown wherever a wallet's method is chosen. An exchange wallet left on HIFO shows different
+// remaining lots than the exchange's own tax-lot screen and 1099-DA.
+const LOT_METHOD_EXCHANGE_HINT = 'Exchanges usually close lots oldest first (FIFO) unless you pick lots or set a standing order with them; Robinhood does. For an exchange wallet, match the exchange so the Harvest view agrees with its tax lots.';
 const toSatsInt = v => Math.round(numOr(v) * 1e8);
 const lotMethodFor = (wallets, name) => {
   const w = (wallets || []).find(x => x && x.name === name);
@@ -1924,6 +1943,7 @@ const harvestLots = (lots, { wallet, price, nowMs }) => {
         lotId: l.id, acquiredAt: l.acquiredAt, platform: l.platform || '', type: l.type, rewardCategory: l.rewardCategory,
         sats: l.sats, btc, basisPerBtc: l.basisUsd / btc, basisUsd: l.basisUsd,
         lossUsd: l.basisUsd - btc * p, longTerm: isLongTerm(l.acquiredAt, nowMs), estimated: !!l.estimated,
+        originTxId: l.originTxId,
       };
     })
     .sort((a, b) => b.basisPerBtc - a.basisPerBtc || a.acquiredAt - b.acquiredAt);
@@ -2278,6 +2298,37 @@ const renameWalletInTransactions = (txs, from, to) => {
 };
 const countWalletReferences = (txs, name) =>
   txs.filter(t => t.wallet===name || t.wallet2===name).length;
+// Wallet names that rows to be imported use but no wallet record carries (archived wallets
+// count as registered). Their BTC is left out of Holdings until registered, so the Import
+// Preview offers to create them. `traded` marks a name used by a Buy or Sell (likely an
+// exchange). `conflict` names a wallet that differs only in capitalization, from the existing
+// wallets or from an earlier new name: names are unique case-insensitively, so it can't be
+// registered and is left for Settings → Wallets to merge.
+const unregisteredImportWallets = (rows, wallets) => {
+  const exact = new Set(), byLower = new Map();
+  (wallets || []).forEach(w => {
+    const n = String((w && w.name) || '').trim();
+    if(!n) return;
+    exact.add(n);
+    if(!byLower.has(n.toLowerCase())) byLower.set(n.toLowerCase(), n);
+  });
+  const found = new Map();
+  (rows || []).forEach(tx => [tx.wallet, tx.wallet2].forEach((raw, i) => {
+    const n = String(raw || '').trim();
+    if(!n || exact.has(n)) return;
+    let e = found.get(n);
+    if(!e) { e = { name: n, count: 0, traded: false, conflict: byLower.get(n.toLowerCase()) || null }; found.set(n, e); }
+    e.count++;
+    if(i === 0 && (tx.type === 'Buy' || tx.type === 'Sell')) e.traded = true;
+  }));
+  const firstNew = new Map();
+  for(const e of found.values()) {
+    if(e.conflict) continue;
+    const k = e.name.toLowerCase();
+    if(firstNew.has(k)) e.conflict = firstNew.get(k); else firstNew.set(k, e.name);
+  }
+  return [...found.values()];
+};
 let BTC_DISPLAY_UNIT = 'btc'; // 'btc' | 'sats' — display-only preference, assigned from settings during App render
 // numOr, not parseFloat: a legacy row holding "Infinity" or "abc" renders as 0 instead of
 // "∞"/"NaN" leaking into the UI. The `|| 0` on the sats branch collapses -0 to 0 — summing
@@ -8519,6 +8570,7 @@ function App() {
   const [marketFocus, setMarketFocus] = useState(null);
   const [harvestWalletPick, setHarvestWalletPick] = useState('');
   const [harvestPricePick, setHarvestPricePick] = useState(null);
+  const [harvestEstOnly, setHarvestEstOnly] = useState(''); // wallet whose lot list shows only estimated-basis lots
   const [isMobileViewport, setIsMobileViewport] = useState(() => window.innerWidth <= 768);
   const [moreStats, setMoreStats] = useState(false);
   const [walletsOpen, setWalletsOpen] = useState(false);
@@ -9282,21 +9334,24 @@ function App() {
   }, [applyRemotePayload, pushLocalToDrive, describeSyncDifference]);
 
   const preloadGsi = () => GDriveSync.loadScript();
+  // Record which Google account holds the synced copy, so someone with several accounts can
+  // see it in Settings. Never blocks or fails sync: a refusal just leaves the old value.
+  const refreshSyncUser = useCallback(async () => {
+    try {
+      const acct = await GDriveSync.fetchAccount();
+      if(!acct) return;
+      GDriveSync.loginHint = acct.email;
+      setSyncUser(acct);
+      safeSetItem('btc-sync-user', JSON.stringify(acct));
+    } catch(e) { dlog('[GDrive] account lookup failed:', e); }
+  }, []);
   const handleSignIn = useCallback(async () => {
     try {
       const ready = await GDriveSync.init();
       if(!ready) { showToast('Google Sign-In failed to load'); return; }
       await GDriveSync.requestToken(true);
       setSyncState('syncing');
-      // Get user info
-      try {
-        const r = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { 'Authorization': 'Bearer ' + GDriveSync.accessToken }
-        });
-        const info = await r.json();
-        setSyncUser({ email: info.email, name: info.name });
-        localStorage.setItem('btc-sync-user', JSON.stringify({ email: info.email, name: info.name }));
-      } catch(e) {}
+      await refreshSyncUser();
       localStorage.setItem('btc-sync-enabled', 'true');
       // Pull from Drive
       const remote = await GDriveSync.pull();
@@ -9369,16 +9424,16 @@ function App() {
           ? 'The Google sign-in window was blocked. Click Sign in again.'
           : 'Sign-in failed');
     }
-  }, [transactions, wallets, vault, applyRemotePayload, pushLocalToDrive, resolveSyncConflict]);
+  }, [transactions, wallets, vault, applyRemotePayload, pushLocalToDrive, resolveSyncConflict, refreshSyncUser]);
 
+  // btc-sync-user is kept: the signed-out card shows which account the data was last synced
+  // with, which is exactly what someone with several Google accounts needs to reconnect.
   const handleSignOut = useCallback(() => {
     GDriveSync.signOut();
     lockVault();
     setSyncState('disconnected');
-    setSyncUser(null);
     setLastSync(null);
     localStorage.removeItem('btc-sync-enabled');
-    localStorage.removeItem('btc-sync-user');
     showToast('Disconnected from Google Drive');
   }, [lockVault]);
 
@@ -9388,7 +9443,14 @@ function App() {
     syncInitialized.current = true;
     const wasEnabled = localStorage.getItem('btc-sync-enabled');
     const savedUser = localStorage.getItem('btc-sync-user');
-    if(savedUser) { try { setSyncUser(JSON.parse(savedUser)); } catch {} }
+    let savedEmail = '';
+    if(savedUser) {
+      try {
+        const u = JSON.parse(savedUser);
+        savedEmail = (u && typeof u.email === 'string') ? u.email : '';
+        if(savedEmail) { setSyncUser(u); GDriveSync.loginHint = savedEmail; }
+      } catch {}
+    }
     if(wasEnabled) {
       (async () => {
         try {
@@ -9407,6 +9469,9 @@ function App() {
           }
           if(haveToken) {
             setSyncState('syncing');
+            // Earlier versions asked OAuth userinfo, which drive.appdata can't read, so most
+            // devices never stored the account. Look it up once; it's read-only and not awaited.
+            if(!savedEmail) refreshSyncUser();
             const remote = await GDriveSync.pull();
             const localDirty = !!localStorage.getItem('btc-pending-push');
             if(remote && remote.lastModified) {
@@ -10416,7 +10481,12 @@ function App() {
           imported.push(newTx);
         }
       }
-      if(imported.length) { setImportPreview({ rows: imported, dupeCount, badCount, format: isCL ? 'CoinLedger' : 'CSV' }); }
+      if(imported.length) {
+        const newWallets = unregisteredImportWallets(imported, walletsRef.current).map(e => ({
+          ...e, register: !e.conflict, type: e.traded ? 'Exchange' : 'Wallet', lotMethod: DEFAULT_LOT_METHOD,
+        }));
+        setImportPreview({ rows: imported, dupeCount, badCount, format: isCL ? 'CoinLedger' : 'CSV', newWallets });
+      }
       else if(dupeCount) showToast(`All ${dupeCount} transactions already exist — nothing imported`);
       else if(badCount) showToast(`No valid transactions found — ${badCount} row${badCount===1?'':'s'} could not be read`);
       else showToast('No valid transactions found');
@@ -10479,7 +10549,7 @@ function App() {
                 <span className="desktop-only">Sign in</span>
               </button>
             ) : (
-              <button className={`sync-pill ${syncState}`} onClick={()=>setTab('settings')} title={syncUser ? `Synced as ${syncUser.email}` : 'Sync status'}>
+              <button className={`sync-pill ${syncState}`} onClick={()=>setTab('settings')} title={syncUser?.email ? `Synced as ${syncUser.email}` : 'Sync status'}>
                 <div className={`sync-dot ${syncState==='synced'?'connected':syncState==='syncing'?'syncing':'error'}`}/>
                 <span className="desktop-only">{syncState==='syncing'?'Syncing…':syncState==='error'?'Sync error':'Synced'}</span>
               </button>
@@ -11080,6 +11150,7 @@ function App() {
                       <span style={{display:'flex',color:'var(--bitcoin-orange)'}}>{Icon.Warning({width:16,height:16})}</span>
                       <div>
                         This vault is protected by a separate passphrase. If the passphrase is forgotten, the app cannot recover the contents.
+                        <div style={{marginTop:'.375rem'}}><strong>Don't store seed phrases or private keys here.</strong> Keep them offline. The vault is for instructions: where devices and backups are, who to contact, and how to recover.</div>
                       </div>
                     </div>
                     <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(240px,1fr))',gap:'1rem',marginBottom:'1.25rem'}}>
@@ -11235,6 +11306,17 @@ function App() {
           const built = buildLots(transactions, { prices: historicalPrices, methodFor: w => lotMethodFor(wallets, w) });
           const all = harvestSummaryAll(built.lots, { price, nowMs, methodFor: w => lotMethodFor(wallets, w) });
           const { rows, summary } = wallet ? harvestLots(built.lots, { wallet, price, nowMs }) : { rows: [], summary: null };
+          // "N with an estimated basis" is a link: in a wallet it filters the lot table to those
+          // lots; in the overview it opens the first wallet that has any.
+          const estOnly = !!wallet && harvestEstOnly === wallet;
+          const shownRows = estOnly ? rows.filter(r => r.estimated) : rows;
+          const showEstimated = () => {
+            const target = wallet || (all.wallets.find(w => w.estimatedLots > 0) || {}).wallet;
+            if(!target) return;
+            setHarvestWalletPick(target);
+            setHarvestEstOnly(estOnly ? '' : target);
+          };
+          const estWallets = all.wallets.filter(w => w.estimatedLots > 0).map(w => w.wallet);
           const fmtLotAt = ms => { const iso = new Date(ms).toISOString(); return fmtTxDate({ date: iso.slice(0,10), datetimeUtc: iso }); };
           const exportList = () => {
             const csv = harvestCsv(rows, { wallet, price, generatedAtMs: Date.now() });
@@ -11307,7 +11389,13 @@ function App() {
           const stat = s => (
             <div className="stats-grid">
               <div className="stat-card"><div className="stat-label">Lots to sell</div><div className="stat-value" style={{fontSize:'1.375rem'}}>{s.lotCount}</div>
-                <div className="stat-sub">{s.estimatedLots ? `${s.estimatedLots} with an estimated basis` : 'no estimated lots'}</div></div>
+                <div className="stat-sub">{s.estimatedLots
+                  ? <button type="button" id="harvest-estimated-link" onClick={showEstimated}
+                      title={wallet ? undefined : `In ${estWallets.join(', ')}`}
+                      style={{background:'none',border:'none',padding:0,font:'inherit',color:'var(--bitcoin-orange)',textDecoration:'underline',cursor:'pointer'}}>
+                      {estOnly ? `showing ${s.estimatedLots} estimated · show all` : `${s.estimatedLots} with an estimated basis`}
+                    </button>
+                  : 'no estimated lots'}</div></div>
               <div className="stat-card"><div className="stat-label">BTC to sell</div><div className="stat-value btc" style={{fontSize:'1.375rem'}}>{(s.totalSats/1e8).toFixed(8)}</div>
                 <div className="stat-sub">{s.totalSats.toLocaleString('en-US')} sats</div></div>
               <div className="stat-card"><div className="stat-label">Total basis</div><div className="stat-value" style={{fontSize:'1.375rem'}}>{fmtUSD(s.totalBasisUsd)}</div></div>
@@ -11322,14 +11410,15 @@ function App() {
                 <div className="form-grid">
                   <div className="form-group">
                     <label className="form-label" htmlFor="harvest-wallet">View</label>
-                    <select id="harvest-wallet" className="form-select" value={wallet} onChange={e=>setHarvestWalletPick(e.target.value)}>
+                    <select id="harvest-wallet" className="form-select" value={wallet} onChange={e=>{setHarvestWalletPick(e.target.value);setHarvestEstOnly('');}}>
                       <option value="">All wallets — summary</option>
                       {wallets.map(w => <option key={w.id||w.name} value={w.name}>{w.name}{w.archived?' (archived)':''}</option>)}
                     </select>
                   </div>
                   <div className="form-group">
                     <label className="form-label" htmlFor="harvest-price">BTC price (USD)</label>
-                    <input id="harvest-price" className="form-input" type="number" min="0" step="any" value={priceText} onChange={e=>setHarvestPricePick(e.target.value)}/>
+                    <input id="harvest-price" className="form-input" type="number" min="0" step="any" value={priceText} onChange={e=>setHarvestPricePick(e.target.value)} aria-describedby="harvest-price-note"/>
+                    <div id="harvest-price-note" style={{fontSize:'.6875rem',color:'var(--text-tertiary)',marginTop:'.25rem'}}>The current price is a market price. A real sale fills at the exchange's bid, which is often lower, so enter your exchange's sell quote for a closer estimate.</div>
                     {harvestPricePick !== null && btcPrice ? <button type="button" className="btn btn-secondary btn-sm" style={{marginTop:'.375rem'}} onClick={()=>setHarvestPricePick(null)}>Use current price</button> : null}
                   </div>
                 </div>
@@ -11436,7 +11525,7 @@ function App() {
               </div>
             </>) : (<>
               <div>
-                <button type="button" id="harvest-back" className="btn btn-secondary btn-sm" onClick={()=>setHarvestWalletPick('')}>← All wallets</button>
+                <button type="button" id="harvest-back" className="btn btn-secondary btn-sm" onClick={()=>{setHarvestWalletPick('');setHarvestEstOnly('');}}>← All wallets</button>
               </div>
               {stat({ ...summary, totalBasisUsd: summary.totalBasisUsd, totalLossUsd: summary.totalLossUsd, ltLossUsd: summary.longTerm.lossUsd, stLossUsd: summary.shortTerm.lossUsd })}
               <div className="card">
@@ -11451,12 +11540,15 @@ function App() {
                   : !rows.length ? <div style={{padding:'1.5rem',color:'var(--text-secondary)'}}>No lots in {wallet} cost more than {fmtUSD(price)} per BTC.</div>
                   : (
                     <div className="table-wrap" id="harvest-lots-table">
+                      {estOnly && <div style={{padding:'.625rem 1rem',fontSize:'.75rem',color:'var(--text-secondary)',lineHeight:1.6,borderBottom:'1px solid var(--border-color)'}}>
+                        Showing only lots whose basis is estimated: a reward with no USD value entered, valued at that day's closing price. Open the transaction and enter the value you received to replace the estimate.
+                      </div>}
                       <table>
                         <thead><tr>
                           <th>Acquired</th><th>Platform</th><th>Lot</th><th>BTC</th><th>Sats</th><th>Basis / BTC</th><th>Basis</th><th>Est. loss</th><th>Term</th><th>Running BTC</th><th></th>
                         </tr></thead>
                         <tbody>
-                          {rows.map(r => (
+                          {shownRows.map(r => (
                             <tr key={r.lotId}>
                               <td style={{whiteSpace:'nowrap',fontSize:'.8125rem'}}>{fmtLotAt(r.acquiredAt)}</td>
                               <td>{r.platform||'—'}</td>
@@ -11468,7 +11560,8 @@ function App() {
                               <td className="mono" style={{color:lossColor(r.lossUsd)}}>{fmtUSD(r.lossUsd)}</td>
                               <td>{r.longTerm ? 'LT' : 'ST'}</td>
                               <td className="mono">{r.runningBtc.toFixed(8)}</td>
-                              <td>{r.estimated && <span title="Basis is estimated: from a daily close rather than a value you entered" style={{fontSize:'.5625rem',fontWeight:600,textTransform:'uppercase',letterSpacing:'.06em',padding:'.1rem .3rem',borderRadius:3,background:'var(--bg-tertiary)',color:'var(--text-secondary)'}}>est.</span>}</td>
+                              <td style={{whiteSpace:'nowrap'}}>{r.estimated && <span title="Basis is estimated: from a daily close rather than a value you entered" style={{fontSize:'.5625rem',fontWeight:600,textTransform:'uppercase',letterSpacing:'.06em',padding:'.1rem .3rem',borderRadius:3,background:'var(--bg-tertiary)',color:'var(--text-secondary)'}}>est.</span>}
+                                {r.estimated && r.originTxId && <button type="button" className="btn btn-secondary btn-sm" style={{marginLeft:'.375rem'}} onClick={()=>handleViewTransaction(r.originTxId)}>View</button>}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -11673,6 +11766,7 @@ function App() {
                       <div>
                         <div style={{fontSize:'.9375rem',fontWeight:600}}>Sync with Google Drive</div>
                         <div style={{fontSize:'.8125rem',color:'var(--text-secondary)'}}>Sign in to automatically back up and sync your data across devices. Vault contents are synced only as encrypted ciphertext.</div>
+                        {syncUser?.email && <div style={{fontSize:'.8125rem',color:'var(--text-secondary)',marginTop:'.375rem'}}>Last synced with <strong>{syncUser.email}</strong>. Sign in with that account to get the same data back.</div>}
                       </div>
                     </div>
                     <button className="btn btn-primary" onClick={handleSignIn} onPointerEnter={preloadGsi} onFocus={preloadGsi} onTouchStart={preloadGsi} style={{display:'inline-flex',alignItems:'center',gap:'.5rem'}}>
@@ -11686,8 +11780,8 @@ function App() {
                         {Icon.Check({width:20,height:20,style:{color:'var(--green)'}})}
                       </div>
                       <div>
-                        <div style={{fontSize:'.9375rem',fontWeight:600}}>{syncUser?.name||syncUser?.email||'Connected'}</div>
-                        {syncUser?.email && <div style={{fontSize:'.8125rem',color:'var(--text-secondary)'}}>{syncUser.email}</div>}
+                        <div style={{fontSize:'.9375rem',fontWeight:600}}>{syncUser?.email ? 'Synced to Google account' : 'Connected'}</div>
+                        {syncUser?.email && <div style={{fontSize:'.8125rem',color:'var(--text-secondary)'}} data-testid="sync-account">{syncUser.email}{syncUser.name ? ` (${syncUser.name})` : ''}</div>}
                         {lastSync && <div style={{fontSize:'.75rem',color:'var(--text-tertiary)',marginTop:'.125rem'}}>Last synced {lastSync.toLocaleTimeString()}</div>}
                       </div>
                     </div>
@@ -12029,7 +12123,10 @@ function App() {
                 <div style={{marginBottom:'1.5rem'}}>
                   <div style={{fontSize:'.9375rem',fontWeight:600,marginBottom:'.25rem'}}>Import Backup or Transactions</div>
                   <div style={{fontSize:'.8125rem',color:'var(--text-secondary)',marginBottom:'.75rem'}}>
-                    Import a <strong>full backup JSON</strong> to restore transactions, wallets, settings, and the encrypted vault. Legacy Tracker CSV and CoinLedger CSV files are still supported for transaction import.
+                    Import a <strong>full backup JSON</strong> to restore transactions, wallets, settings, and the encrypted vault. A <strong>CSV</strong> adds transactions to what's already here: either a SatLedger CSV or a CoinLedger CSV.
+                  </div>
+                  <div style={{fontSize:'.8125rem',color:'var(--text-secondary)',marginBottom:'.75rem'}}>
+                    Converting exchange history? Read the <a href="/import-guide.md" target="_blank" rel="noopener" style={{color:'var(--bitcoin-orange)'}}>CSV format guide</a> and start from the <a href="/sample-import.csv" download="satledger-sample-import.csv" style={{color:'var(--bitcoin-orange)'}}>sample CSV</a>. The guide is written so you can hand it to an AI assistant along with your exports.
                   </div>
                   <label className="btn btn-secondary" style={{cursor:'pointer',display:'inline-flex',alignItems:'center',gap:'.375rem'}}>
                     {Icon.Upload({width:13,height:13})} Import File
@@ -12291,6 +12388,7 @@ function App() {
                     <option value="HIFO">HIFO — highest cost first</option><option value="FIFO">FIFO — oldest first</option>
                   </select>
                   <div style={{fontSize:'.6875rem',color:'var(--text-tertiary)',marginTop:'.25rem'}}>Which lots a sale or transfer takes from this wallet first. Used by the Harvest view. A change is recorded with its date.</div>
+                  {walletForm.type==='Exchange' && <div id="wallet-lot-hint" style={{fontSize:'.6875rem',color:'var(--text-tertiary)',marginTop:'.25rem'}}>{LOT_METHOD_EXCHANGE_HINT}</div>}
                   {editWalletTarget!==null && (() => {
                     const h = lotMethodHistoryOf(editWalletTarget);
                     const label = { created:'wallet created', changed:'changed', confirmed:'recorded' };
@@ -12343,6 +12441,42 @@ function App() {
                   <div style={{fontSize:'1.25rem',fontWeight:700}}>{importPreview.format}</div>
                 </div>
               </div>
+              {importPreview.newWallets?.length > 0 && (() => {
+                const patchNewWallet = (i, patch) => setImportPreview(p => p && ({ ...p, newWallets: p.newWallets.map((x, j) => j === i ? { ...x, ...patch } : x) }));
+                return (
+                  <div id="import-new-wallets" style={{marginBottom:'1rem'}}>
+                    <div style={{fontSize:'.75rem',fontWeight:600,color:'var(--text-secondary)',textTransform:'uppercase',letterSpacing:'.06em',marginBottom:'.375rem'}}>New Wallets</div>
+                    <div style={{fontSize:'.8125rem',color:'var(--text-secondary)',marginBottom:'.625rem'}}>
+                      These wallet names aren't registered yet. BTC under an unregistered name is not counted in Holdings. Checked names are added as wallets when you import.
+                    </div>
+                    <div style={{border:'1px solid var(--border-color)',borderRadius:8}}>
+                      {importPreview.newWallets.map((w, i) => (
+                        <div key={w.name} style={{display:'flex',alignItems:'center',gap:'.625rem',flexWrap:'wrap',padding:'.5rem .75rem',borderTop:i?'1px solid var(--border-color)':'none'}}>
+                          <label style={{display:'flex',alignItems:'center',gap:'.5rem',flex:'1 1 180px',minWidth:0,cursor:w.conflict?'default':'pointer'}}>
+                            <input type="checkbox" checked={!!w.register && !w.conflict} disabled={!!w.conflict} onChange={e=>patchNewWallet(i, { register: e.target.checked })} aria-label={`Add ${w.name} as a wallet`}/>
+                            <span style={{minWidth:0}}>
+                              <span style={{fontWeight:600,fontSize:'.875rem',overflowWrap:'anywhere'}}>{w.name}</span>
+                              <span style={{fontSize:'.75rem',color:'var(--text-tertiary)'}}> · {w.count} row{w.count===1?'':'s'}</span>
+                              {w.conflict && <div style={{fontSize:'.75rem',color:'#d97706'}}>Differs from "{w.conflict}" only in capitalization. Fix the file, or merge it in Settings → Wallets after importing.</div>}
+                            </span>
+                          </label>
+                          {!w.conflict && (
+                            <>
+                              <select className="form-select" style={{width:'auto',fontSize:'.8125rem',padding:'.25rem 1.75rem .25rem .5rem'}} value={w.type} disabled={!w.register} onChange={e=>patchNewWallet(i, { type: e.target.value })} aria-label={`Type for ${w.name}`}>
+                                <option>Exchange</option><option>Wallet</option><option>Cold Storage</option><option>Other</option>
+                              </select>
+                              <select className="form-select" style={{width:'auto',fontSize:'.8125rem',padding:'.25rem 1.75rem .25rem .5rem'}} value={w.lotMethod} disabled={!w.register} onChange={e=>patchNewWallet(i, { lotMethod: e.target.value })} aria-label={`Lot method for ${w.name}`}>
+                                <option value="HIFO">HIFO</option><option value="FIFO">FIFO</option>
+                              </select>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    <div style={{fontSize:'.6875rem',color:'var(--text-tertiary)',marginTop:'.375rem'}}>{LOT_METHOD_EXCHANGE_HINT}</div>
+                  </div>
+                );
+              })()}
               <div style={{fontSize:'.75rem',fontWeight:600,color:'var(--text-secondary)',textTransform:'uppercase',letterSpacing:'.06em',marginBottom:'.5rem'}}>Transaction Summary</div>
               <div className="table-wrap" style={{maxHeight:300,overflowY:'auto',border:'1px solid var(--border-color)',borderRadius:8}}>
                 <table>
@@ -12369,10 +12503,25 @@ function App() {
             <div className="modal-footer">
               <button className="btn btn-secondary" onClick={()=>setImportPreview(null)}>Cancel</button>
               <button className="btn btn-primary" onClick={()=>{
+                // New wallets are checked against the live list again: a Drive pull may have
+                // added one with the same name while the preview was open.
+                const nowMs = Date.now();
+                const liveWallets = walletsRef.current;
+                const taken = new Set(liveWallets.map(w => String(w.name||'').trim().toLowerCase()));
+                const added = [];
+                for(const w of (importPreview.newWallets || [])) {
+                  if(!w.register || w.conflict || taken.has(w.name.toLowerCase())) continue;
+                  taken.add(w.name.toLowerCase());
+                  const lotMethod = LOT_METHODS.includes(w.lotMethod) ? w.lotMethod : DEFAULT_LOT_METHOD;
+                  added.push({ id: 'w' + (nowMs + added.length), name: w.name, type: w.type || 'Exchange', address: '', lotMethod,
+                    lotMethodHistory: appendLotMethodHistory([], lotMethod, 'created', nowMs) });
+                }
+                const nextWallets = added.length ? [...liveWallets, ...added] : liveWallets;
                 const merged=migrateTxTimestamps([...transactions,...importPreview.rows]);
                 setTransactions(merged);
-                save(merged, wallets);
-                showToast(`Imported ${importPreview.rows.length} transactions${importPreview.dupeCount ? ` (${importPreview.dupeCount} duplicates skipped)` : ''}`);
+                if(added.length) setWallets(nextWallets);
+                save(merged, nextWallets);
+                showToast(`Imported ${importPreview.rows.length} transactions${importPreview.dupeCount ? ` (${importPreview.dupeCount} duplicates skipped)` : ''}${added.length ? ` and added ${added.length} wallet${added.length===1?'':'s'}` : ''}`);
                 setImportPreview(null);
               }}>{Icon.Check({width:14,height:14})} Import {importPreview.rows.length} Transactions</button>
             </div>
@@ -12442,7 +12591,7 @@ function App() {
               <p style={{marginBottom:'1rem'}}>Optionally sign in with Google to back up and sync your data across devices. Data is stored privately in your Google Drive app data — only this app can access it.</p>
 
               <h4 style={{color:'var(--text-primary)',marginBottom:'.375rem',fontSize:'.9375rem'}}>Inheritance Vault</h4>
-              <p style={{marginBottom:'1rem'}}>The <strong>Vault</strong> tab lets you store encrypted notes (seed phrases, instructions) protected by a passphrase. This data is encrypted before being saved or synced.</p>
+              <p style={{marginBottom:'1rem'}}>The <strong>Vault</strong> tab lets you store encrypted inheritance instructions (where devices and backups are kept, who to contact, recovery steps) protected by a passphrase. This data is encrypted before being saved or synced. Don't store seed phrases or private keys in it; keep those offline.</p>
 
               <h4 style={{color:'var(--text-primary)',marginBottom:'.375rem',fontSize:'.9375rem'}}>Export & Backup</h4>
               <p>Use the <strong>Export</strong> tab to download a full JSON backup or generate a CoinLedger-compatible CSV for tax reporting. You can restore from a backup at any time in <strong>Settings</strong>.</p>
