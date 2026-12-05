@@ -1561,6 +1561,14 @@ const rewardUsdFromPrice = (amount, price) => {
   const a = numOr(amount, 0), p = numOr(price, 0);
   return a > 0 && p > 0 ? (a * p).toFixed(6) : '';
 };
+// A CSV Reward row with a Price is the user's own value at receipt. Left as a bare price, the
+// lot engine flagged it estimated and the reward-USD backfill would replace it with the day's
+// close; stored as a manual usdValueAtReceipt, both leave it alone. Other rows pass through.
+const withStatedRewardValue = tx => {
+  if(!tx || tx.type !== 'Reward' || hasUsdValue(tx)) return tx;
+  const value = rewardUsdFromPrice(tx.amount, tx.price);
+  return value ? { ...tx, usdValueAtReceipt: value, usdValueSource: 'manual' } : tx;
+};
 // The one price source: Coinbase Exchange BTC-USD daily close, keyed by UTC day, as the app's
 // price cache already holds it. The prices argument is that day → close map.
 const dailyClose = (prices, day) => { const p = numOr(prices && prices[day], 0); return p > 0 ? p : 0; };
@@ -10469,7 +10477,7 @@ function App() {
           }
           if(existingKeys.has(txKey(newTx))) { dupeCount++; continue; }
           existingKeys.add(txKey(newTx));
-          imported.push(newTx);
+          imported.push(withStatedRewardValue(newTx));
         }
       }
       if(isCL) {

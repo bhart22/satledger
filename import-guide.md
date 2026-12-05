@@ -47,6 +47,8 @@ your exchange exports, or follow the guide yourself in a spreadsheet.
 ## 2. File format
 
 - Plain CSV, UTF-8, comma-separated, **one header row** followed by one row per transaction.
+  The first line is always skipped as the header, even if it holds a transaction, so a file
+  without a header silently loses its first row.
 - **Exactly 11 columns on every row, in this order** (header text is not checked, but use it):
 
 ```
@@ -58,13 +60,18 @@ Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats
   trailing commas.
 - Put a field in double quotes if it contains a comma; escape a quote inside it as `""`.
 - **No line breaks inside any field** (the importer splits on newlines before parsing quotes).
-- **Numbers: plain decimals only.** No `$`, no thousands separators (`1,234.50` breaks the row
-  apart), no scientific notation, no currency codes. Use `.` as the decimal point.
+- **Numbers: plain decimals only.** No `$`, no thousands separators, no scientific notation,
+  no currency codes. Use `.` as the decimal point. An unquoted `1,234.50` splits the row
+  apart; a quoted `"1,234.50"` is worse, because it is read as `1` with no error.
 - BTC amounts: up to **8 decimal places** (1 satoshi = 0.00000001). Never round a BTC amount to
   fewer decimals than the source has; never invent extra precision. If the source is in
   satoshis, divide by 100,000,000.
 - USD values: 2 decimals is fine.
 - File must be under 4 MB.
+- **Write the file directly; don't open and re-save it in Excel.** Excel saves `true` as
+  `TRUE`, which this importer reads as false. It also turns long numeric transaction IDs into
+  scientific notation and drops trailing zeros from amounts (`0.06000000` becomes `0.06`),
+  which defeats the duplicate check described in §5.
 
 ### Column reference
 
@@ -80,7 +87,7 @@ Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats
 | 8 | `TotalUSD` | Buy: total USD spent excluding the fee. Sell: total USD received before the fee. If given, it overrides `Amount × Price`. Blank for other types. |
 | 9 | `Notes` | Free text. Optional. |
 | 10 | `TxHash` | On-chain transaction id. Optional; most useful on Transfers and Consolidations. |
-| 11 | `ExcludeStats` | `true` or `false` (lowercase). `true` keeps the BTC in balances but leaves the row out of cost basis and P&L. Default `false`. |
+| 11 | `ExcludeStats` | `true` or `false`, exactly as written: anything other than lowercase `true` counts as `false`. `true` keeps the BTC in balances but leaves the row out of cost basis and P&L. Default `false`. |
 
 ---
 
@@ -127,8 +134,9 @@ Date,Type,Wallet,Wallet2,Amount,Price,Fee,TotalUSD,Notes,TxHash,ExcludeStats
 
 ### `Reward` — BTC received as income (credit-card cash back, referral bonus, interest, mining, airdrop)
 - Required: `Date`, `Wallet`, `Amount`.
-- Optional: `Price` = USD per BTC on the day received. If blank, the app looks up that day's
-  closing price itself, so leave it blank unless the source states the value.
+- Optional: `Price` = USD per BTC on the day received. If the source states the value, fill it
+  in: the importer stores `Amount × Price` as the reward's value at receipt, entered by the user.
+  If blank, the app uses that day's closing price instead, and marks the basis as estimated.
 - Leave `Fee`, `TotalUSD` and `Wallet2` blank.
 - Effect: `Wallet` + `Amount`; cost basis = `Amount × price on receipt`.
 - Imported rewards are categorized as "Cash back" by default; the user can change the category
@@ -170,7 +178,9 @@ skipped.
   genuinely separate identical buys on the same day in the same wallet would collapse into one.
   If the source has such rows, combine them into one row (summing Amount, TotalUSD and Fee), and
   mention it in Notes.
-- Re-importing the same file is safe: everything comes back as duplicates.
+- Re-importing the same file is safe: everything comes back as duplicates. The match is on the
+  **text** of Amount, so `0.06` and `0.06000000` are different rows. Keep the same formatting
+  in every file, or a re-import adds those rows a second time.
 
 ---
 
@@ -272,6 +282,10 @@ keeps a Recovery Snapshot of the data it replaced, which can be restored from Se
 ---
 
 ## 10. Robinhood
+
+This section comes from one user's full import in December 2026, not from Robinhood's
+documentation, and Robinhood may change any of it. Check the endpoint and field names against
+Robinhood's current Crypto Trading API docs, and the final balance against the account.
 
 Robinhood has no usable crypto CSV export. The Tax Center CSVs hold 1099 form data, the account
 activity report leaves crypto out, and the web History page hides each recurring buy's BTC

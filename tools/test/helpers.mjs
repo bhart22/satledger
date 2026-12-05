@@ -29,7 +29,7 @@ const exported = ['normalizeDate','isRealDate','numOr','newTxId','ensureTxIds','
   'sellFromCostPool','parseCoinLedgerRows','nextCommitStamp','txEffectOnWallet',
   'txWalletDeltas','txPortfolioDelta','applyTxToCostPool','rewardPriceFor',
   'compareTx','txInstant','migrateTxTimestamps','nextSequenceAt','localPartsToUtcIso','txToLocalParts','fmtTxDate','fmtUtcStamp',
-  'backfillRewardUsd','migrateRewardCategory','rewardUsdFromPrice','dailyClose','hasUsdValue','REWARD_CATEGORIES'];
+  'backfillRewardUsd','migrateRewardCategory','rewardUsdFromPrice','withStatedRewardValue','dailyClose','hasUsdValue','REWARD_CATEGORIES'];
 const fn = new Function(`${src}\nreturn {${exported.join(',')}};`);
 const H = fn();
 
@@ -406,6 +406,16 @@ ok(/^\d{4}-\d{2}-\d{2}$/.test(H.todayLocal()), 'todayLocal shape');
   const reward = (id, date, amount, extra = {}) => ({ id, date, type:'Reward', wallet:'Gemini', amount, ...extra });
   eq(H.rewardUsdFromPrice('0.0001', 100000), '10.000000', 'amount × price, 6 decimals');
   eq(H.rewardUsdFromPrice('0.00000180', 90000), '0.162000', 'tiny rewards keep their precision');
+  {
+    const r = { type:'Reward', amount:'0.00012345', price:'43100.00' };
+    eq(H.withStatedRewardValue(r), { ...r, usdValueAtReceipt:'5.320695', usdValueSource:'manual' }, 'CSV reward price becomes a manual value at receipt');
+    const blank = { type:'Reward', amount:'0.001', price:'' };
+    eq(H.withStatedRewardValue(blank) === blank, true, 'no price: left for the daily-close lookup');
+    const has = { type:'Reward', amount:'0.001', price:'50000', usdValueAtReceipt:'40', usdValueSource:'manual' };
+    eq(H.withStatedRewardValue(has) === has, true, 'an existing value is never replaced');
+    const buy = { type:'Buy', amount:'0.1', price:'40000' };
+    eq(H.withStatedRewardValue(buy) === buy, true, 'non-reward rows pass through');
+  }
   eq(H.rewardUsdFromPrice('0', 100000), '', 'zero amount has no value');
   eq(H.rewardUsdFromPrice('0.1', 0), '', 'no price means no value');
   eq(H.dailyClose(prices, '2025-01-02'), 100000, 'daily close lookup');

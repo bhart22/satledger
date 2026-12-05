@@ -122,6 +122,9 @@ check('chosen lot method stored with a dated "created" history entry',
   byName['Ledger Cold']?.lotMethod === 'FIFO' && byName['Ledger Cold']?.lotMethodHistory?.[0]?.method === 'FIFO'
   && byName['Ledger Cold']?.lotMethodHistory?.[0]?.source === 'created' && byName['Fold']?.lotMethod === 'HIFO');
 check('new wallet ids are unique', new Set(afterImport.w.map(w => w.id)).size === afterImport.w.length);
+check('the sample reward\'s Price is stored as a manual value at receipt', await evaluate(`
+  const r = JSON.parse(localStorage.getItem('btc-tx-v2')).find(t => t.type === 'Reward');
+  return r && r.usdValueAtReceipt === '5.320695' && r.usdValueSource === 'manual';`));
 
 // ── an edit made while signed out is still marked dirty ──────────────────────
 // queueDrivePush used to bail on !isSignedIn() BEFORE writing btc-pending-push, so an edit made
