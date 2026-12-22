@@ -1234,7 +1234,7 @@ function useThrottledCallback(fn, delay) {
 // Two versions on purpose: APP_VERSION is what the UI shows, BACKUP_SCHEMA_VERSION is a
 // data contract read by importers. Collapsing them guarantees pain at the first real
 // migration. Keep APP_VERSION in sync with the footer in index.html.
-const APP_VERSION = '6.0';
+const APP_VERSION = '6.1';
 const BACKUP_SCHEMA_VERSION = 2;
 const HISTORICAL_PRICE_CACHE_KEY = 'btc-price-history-v1';
 // Earliest daily candle Coinbase Exchange has for BTC-USD (checked against the API).
@@ -3535,7 +3535,7 @@ const Indicators = (() => {
     return out;
   };
 
-  // ── Fixed-timeframe SMA on any interval (50-day, 200-day, 200-week moving averages) ──
+  // ── Fixed-timeframe SMA on any interval (50-day, 200-day, 50-week, 200-week moving averages) ──
   // The SMA of daily or weekly closes (weeks start on Candles' week anchor), placed on candles of
   // any interval. A candle's value averages the closes of the `period - 1` days (or weeks) before
   // its own, with the candle's close standing in for its own day's (week's) close: what a daily
@@ -3704,8 +3704,9 @@ const Indicators = (() => {
 // Shape: { range, intervals: { [range]: interval chosen for it }, scale: 'linear'|'log',
 //   volume: bool, indicators: { sma: { periods: [n…], source }, ema: { periods, source },
 //   bollinger: { on, period, multiplier }, rsi: { on, period }, macd: { on, fast, slow, signal },
-//   atr: { on, period }, volatility: { on, period }, ma50d: { on }, ma200d: { on }, ma200w: { on } },
-//   (ma50d / ma200d / ma200w: the 50-day, 200-day and 200-week SMAs drawn on any interval; URL
+//   atr: { on, period }, volatility: { on, period }, ma50d: { on }, ma200d: { on },
+//   ma50w: { on }, ma200w: { on } },
+//   (ma50d / ma200d / ma50w / ma200w: the 50/200-day and 50/200-week SMAs drawn on any interval; URL
 //   ma50d=1 etc., part of the indicator group.)
 //   personal: { showTx, purchases, sales, rewards, transfers: bool, wallets: null | [name…],
 //     avgLine: 'off'|'current'|'historical', balancePane: bool } }
@@ -3717,7 +3718,7 @@ const Indicators = (() => {
 // stay on this device like everything else in settings.market.
 //
 // URL rules: each parameter overrides the stored value on its own and an invalid one is ignored.
-// The indicator parameters (sma ema rsi macd bb atr hv ma50d ma200d ma200w) count as one group: when at least one
+// The indicator parameters (sma ema rsi macd bb atr hv ma50d ma200d ma50w ma200w) count as one group: when at least one
 // of them is valid the URL describes the whole indicator set, so an indicator it leaves out is
 // off (its stored settings are kept); with none of them the stored indicator set stands. The
 // SMA/EMA price source is a stored setting only; the URL leaves it as it is.
@@ -3729,7 +3730,7 @@ const { normalizeMarketPrefs, parseMarketHash, formatMarketHash } = (() => {
     atr: ['period'], volatility: ['period'],
   });
   // Fixed-timeframe moving averages (Indicators.timeframeSma): on/off only, URL `<id>=1`.
-  const FIXED_MAS = Object.freeze(['ma50d', 'ma200d', 'ma200w']);
+  const FIXED_MAS = Object.freeze(['ma50d', 'ma200d', 'ma50w', 'ma200w']);
   const HASH_KEY = Object.freeze({ sma: 'sma', ema: 'ema', bollinger: 'bb', rsi: 'rsi', macd: 'macd', atr: 'atr', volatility: 'hv' });
   const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
   const own = (o, k) => isObj(o) && Object.prototype.hasOwnProperty.call(o, k);
@@ -4805,15 +4806,17 @@ function buildMovingAverageSeries(allDays) {
   const result = [];
   let avgGain = 0;
   let avgLoss = 0;
-  let sum50 = 0, sum200 = 0, sum1400 = 0;
+  let sum50 = 0, sum200 = 0, sum350 = 0, sum1400 = 0;
   for(let i = 0; i < allDays.length; i++) {
     const [date, price] = allDays[i];
     const pt = { date, price };
     sum50 += price;   if(i >= 50)   sum50   -= allDays[i - 50][1];
     sum200 += price;  if(i >= 200)  sum200  -= allDays[i - 200][1];
+    sum350 += price;  if(i >= 350)  sum350  -= allDays[i - 350][1];
     sum1400 += price; if(i >= 1400) sum1400 -= allDays[i - 1400][1];
     if(i >= 49)   pt.ma50d  = +(sum50 / 50).toFixed(2);
     if(i >= 199)  pt.ma200d = +(sum200 / 200).toFixed(2);
+    if(i >= 349)  pt.ma50w  = +(sum350 / 350).toFixed(2);
     if(i >= 1399) pt.ma200w = +(sum1400 / 1400).toFixed(2);
     if(i === 14) {
       let gains = 0;
@@ -5089,7 +5092,7 @@ function DashboardCharts({ transactions, wallets, btcPrice, historicalPrices, hi
       .map(([date, price]) => ({ date, price }));
   }, [historicalPrices, rangeFiltered.accumulated]);
 
-  // BTC Price with 200D & 200W Moving Averages.
+  // BTC Price with 50D, 200D, 50W & 200W Moving Averages.
   // Split in two on purpose: the series (a sort over ~4,200 keys plus the full MA/RSI build) now
   // depends only on the price data, so switching 1Y→3M just re-filters instead of rebuilding it.
   const maSeries = React.useMemo(() => {
@@ -5379,6 +5382,7 @@ function DashboardCharts({ transactions, wallets, btcPrice, historicalPrices, hi
           lines={[
             ...((effectiveMaLines.ma50d!==false) && _movingAvg.some(d=>d.ma50d!=null) ? [{ dataKey:'ma50d', color:'#ef4444', label:'50D MA', dashed:false, formatTooltip:v=>'50D: $'+Math.round(v).toLocaleString() }] : []),
             ...((effectiveMaLines.ma200d!==false) && _movingAvg.some(d=>d.ma200d!=null) ? [{ dataKey:'ma200d', color:'#a855f7', label:'200D MA', dashed:false, formatTooltip:v=>'200D: $'+Math.round(v).toLocaleString() }] : []),
+            ...((effectiveMaLines.ma50w!==false) && _movingAvg.some(d=>d.ma50w!=null) ? [{ dataKey:'ma50w', color:'#22c55e', label:'50W MA', dashed:false, formatTooltip:v=>'50W: $'+Math.round(v).toLocaleString() }] : []),
             ...((effectiveMaLines.ma200w!==false) && _movingAvg.some(d=>d.ma200w!=null) ? [{ dataKey:'ma200w', color:'#06b6d4', label:'200W MA', dashed:false, formatTooltip:v=>'200W: $'+Math.round(v).toLocaleString() }] : []),
           ]}
         /> : null,
@@ -6850,6 +6854,7 @@ const MKT_COLORS = {
 const MKT_FIXED_MAS = [
   { id: 'ma50d', period: 50, timeframe: '1d', label: '50D MA', name: '50-Day Moving Average', color: ['#dc2626', '#ef4444'] },
   { id: 'ma200d', period: 200, timeframe: '1d', label: '200D MA', name: '200-Day Moving Average', color: ['#7e22ce', '#a855f7'] },
+  { id: 'ma50w', period: 50, timeframe: '1w', label: '50W MA', name: '50-Week Moving Average', color: ['#15803d', '#22c55e'] },
   { id: 'ma200w', period: 200, timeframe: '1w', label: '200W MA', name: '200-Week Moving Average', color: ['#0891b2', '#06b6d4'] },
 ];
 const MKT_PANE_ORDER = { rsi: 1, macd: 2, atr: 3, volatility: 4 };
@@ -6894,7 +6899,7 @@ const mktFormatValue = (v, format) => v == null || !Number.isFinite(v) ? '—'
   : format === 'usd' ? fmtUSD(v) : format === 'percent' ? `${(v * 100).toFixed(1)}%` : v.toFixed(2);
 const mktIndicatorCount = prefs => {
   const i = prefs.indicators;
-  return i.sma.periods.length + i.ema.periods.length + ['ma50d', 'ma200d', 'ma200w', 'bollinger', 'rsi', 'macd', 'atr', 'volatility'].filter(k => i[k].on).length;
+  return i.sma.periods.length + i.ema.periods.length + [...MKT_FIXED_MAS.map(f => f.id), 'bollinger', 'rsi', 'macd', 'atr', 'volatility'].filter(k => i[k].on).length;
 };
 // Mirrored on <html data-market-indicator-runs> so a test can prove that inspecting candles
 // does not recompute indicators.
@@ -7082,7 +7087,7 @@ function MarketIndicatorPanel({ prefs, update, maxPanes, narrow, otherPanes = 0 
             <MktSwitch on={prefs.indicators[f.id].on} label={f.name} onChange={on => onToggle(f.id, on)} />
           </div>
         ))}
-        <p className="mkt-ind-note">SMA and EMA periods count the candles on screen: SMA 200 is 200 hours on hourly candles. These three always mean days or weeks, from the daily history on this device, on every interval. The 200-week line needs about four years of it.</p>
+        <p className="mkt-ind-note">SMA and EMA periods count the candles on screen: SMA 200 is 200 hours on hourly candles. The 50-day, 200-day, 50-week and 200-week averages always mean days or weeks, from the daily history on this device, on every interval. The 50-week line needs about a year of it, the 200-week line about four.</p>
       </section>
       <section aria-labelledby="mkt-cat-momentum">
         <h3 id="mkt-cat-momentum">Momentum</h3>
@@ -7145,7 +7150,8 @@ function marketSummary({ daily, candles, interval, price, nowSec, earliestSec })
   } : null;
   const sma50 = last('sma', { period: 50 }, 'sma'), sma200 = last('sma', { period: 200 }, 'sma');
   // This week's close is the current price, as on a weekly chart's forming bar.
-  const sma200w = p == null ? null : Indicators.weeklySma(done, [{ t: nowSec, c: p }], 200)[0];
+  const weekly = n => p == null ? null : Indicators.weeklySma(done, [{ t: nowSec, c: p }], n)[0];
+  const sma50w = weekly(50), sma200w = weekly(200);
   const ext = Indicators.extremes(candles);
   const dd = Indicators.drawdown(candles).max;
   return {
@@ -7159,6 +7165,7 @@ function marketSummary({ daily, candles, interval, price, nowSec, earliestSec })
     sma50, sma200,
     sma50Dist: sma50 != null && p != null ? Indicators.returns.simple(sma50, p) : null,
     sma200Dist: sma200 != null && p != null ? Indicators.returns.simple(sma200, p) : null,
+    sma50w, sma50wDist: sma50w != null ? Indicators.returns.simple(sma50w, p) : null,
     sma200w, sma200wDist: sma200w != null ? Indicators.returns.simple(sma200w, p) : null,
     rsi14: last('rsi', { period: 14 }, 'rsi'),
     atr14: last('atr', { period: 14 }, 'atr'),
@@ -7205,6 +7212,8 @@ function MarketSummaryView({ s, rangeName, interval }) {
           'Largest fall from a closing peak to a later close within the candles shown.')}
         {item('sma50', 'SMA 50 (daily)', s.sma50, usd(s.sma50), s.sma50Dist == null ? null : `price ${mktPct(s.sma50Dist)} from it`)}
         {item('sma200', 'SMA 200 (daily)', s.sma200, usd(s.sma200), s.sma200Dist == null ? null : `price ${mktPct(s.sma200Dist)} from it`)}
+        {item('sma50w', '50-week MA', s.sma50w, usd(s.sma50w), s.sma50wDist == null ? null : `price ${mktPct(s.sma50wDist)} from it`,
+          'Average of the last 50 weekly closes (weeks start Monday, UTC), with the current price as this week’s close.')}
         {item('sma200w', '200-week MA', s.sma200w, usd(s.sma200w), s.sma200wDist == null ? null : `price ${mktPct(s.sma200wDist)} from it`,
           'Average of the last 200 weekly closes (weeks start Monday, UTC), with the current price as this week’s close.')}
         {item('rsi14', 'RSI 14 (daily)', s.rsi14, s.rsi14 == null ? '—' : s.rsi14.toFixed(1))}
@@ -11983,7 +11992,7 @@ function App() {
             {/* Dashboard Charts — visibility & order */}
             {(() => {
               const chartDefs = [
-                { key:'movingAvg', label:'BTC Price & Moving Averages', desc:'BTC price with 50-day, 200-day, and 200-week MAs' },
+                { key:'movingAvg', label:'BTC Price & Moving Averages', desc:'BTC price with 50-day, 200-day, 50-week, and 200-week MAs' },
                 { key:'accumulatedBtc', label:'Accumulated BTC', desc:'Total BTC holdings over time with price overlay' },
                 { key:'costBasis', label:'Average Cost Basis', desc:'Running average cost per BTC' },
                 { key:'valueBasis', label:'Portfolio Value vs Cost Basis', desc:'Market value and cost basis over time' },
@@ -12009,6 +12018,7 @@ function App() {
               const maLineDefs = [
                 { key:'ma50d', label:'50-Day MA', color:'#ef4444' },
                 { key:'ma200d', label:'200-Day MA', color:'#a855f7' },
+                { key:'ma50w', label:'50-Week MA', color:'#22c55e' },
                 { key:'ma200w', label:'200-Week MA', color:'#06b6d4' },
                 { key:'rsi14', label:'RSI (14)', color:'#ec4899' },
               ];

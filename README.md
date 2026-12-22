@@ -22,7 +22,7 @@ A personal Bitcoin portfolio tracker that runs entirely in your browser. No serv
 - **Cumulative Fee Burn** — Total BTC lost to network fees (Transfer/Consolidation only)
 - **Reward Income** — Cumulative staking and earn rewards
 - **Monthly Summary** — Monthly buy volume bar chart
-- **BTC Price & Moving Averages** — 50-day, 200-day, and 200-week MAs with toggleable lines
+- **BTC Price & Moving Averages** — 50-day, 200-day, 50-week, and 200-week MAs with toggleable lines
 - **Sample charts** — Preview all visualizations with sample data before adding transactions
 - **Chart controls** — Reorder, show/hide, and expand any chart; date range filters (3M, 6M, 1Y, 5Y, YTD, All, Custom)
 

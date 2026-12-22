@@ -96,9 +96,9 @@ Implementation may use a rolling sum. The rolling result must equal the direct s
 
 An SMA period counts the candles on screen, as on every charting platform: SMA 200 is 200 hours
 on hourly candles, 200 days on daily and 200 weeks on weekly. That stays the rule for the SMA and
-EMA lines. Three famous averages are meant in days or weeks whatever the chart shows, so the
-Market tab also has **50-Day**, **200-Day** and **200-Week Moving Average** switches (URL
-`ma50d=1`, `ma200d=1`, `ma200w=1`), computed from the daily history held on the device rather
+EMA lines. Four well-known averages are meant in days or weeks whatever the chart shows, so the
+Market tab also has **50-Day**, **200-Day**, **50-Week** and **200-Week Moving Average** switches (URL
+`ma50d=1`, `ma200d=1`, `ma50w=1`, `ma200w=1`), computed from the daily history held on the device rather
 than from the candles on screen:
 
 ```
@@ -112,12 +112,15 @@ MA[t]      = (BC[B(t)-N+1] + … + BC[B(t)-1] + C[t]) / N
 The candle's own close stands in for its day's (week's) close: the value is what a daily
 (weekly) chart's forming bar showed at that candle's close, so nothing after the candle is used
 (§13). On candles of the same timeframe it equals the ordinary SMA exactly; the tests check
-both. The 200-week line needs about 3.8 years of daily history before a value appears.
-`weeklySma(daily, candles, n)` is `timeframeSma(daily, candles, n, '1w')`. The summary's **200-week MA** uses the current
-price as this week's close, and reports the price's distance from it.
+both. The 50-week line needs about a year of daily history before a value appears, and the
+200-week line needs about 3.8 years.
+`weeklySma(daily, candles, n)` is `timeframeSma(daily, candles, n, '1w')`. The
+summary's **50-week MA** and **200-week MA** use the current price as this week's close, and
+report the price's distance from each.
 
-The Dashboard's moving-average chart is separate and untouched. Its 200-week line is a 1,400-day
-average of daily closes, so it is close to this one but not identical.
+The Dashboard's moving-average chart is separate and untouched. Its 50-week and 200-week
+lines are 350-day and 1,400-day averages of daily closes, so they are close to these but not
+identical.
 
 ## 5. EMA — exponential moving average
 

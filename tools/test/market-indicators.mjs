@@ -533,6 +533,8 @@ const CASES = [
   const weekly = C.aggregate(daily, '1w', '1d');
   // On weekly candles it is exactly the weekly SMA.
   seriesNear(I.weeklySma(daily, weekly, 200), I.calculateSegmented('sma', weekly, { period: 200 }, '1w').sma, 'weekly candles: equals SMA 200 of weekly closes');
+  seriesNear(I.weeklySma(daily, weekly, 50), I.calculateSegmented('sma', weekly, { period: 50 }, '1w').sma, 'weekly candles: equals SMA 50 of weekly closes');
+  eq(I.weeklySma(daily, daily, 50).findIndex(v => v !== null), 49 * 7, '50-week: first value on the Monday of week 50');
   seriesNear(I.weeklySma(daily, weekly, 3), I.calculateSegmented('sma', weekly, { period: 3 }, '1w').sma, 'weekly candles, period 3');
   // On daily candles: the 199 weeks before plus the candle's own close (oracle from the formula).
   const weekClose = new Map(weekly.map(w => [w.t, w.c]));
