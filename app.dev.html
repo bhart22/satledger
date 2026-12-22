@@ -630,7 +630,7 @@
     .sample-badge { font-size:.625rem; font-weight:700; letter-spacing:.05em; text-transform:uppercase; background:var(--bg-tertiary); color:var(--text-tertiary); border:1px solid var(--border-color); border-radius:4px; padding:.125rem .375rem; white-space:nowrap; flex-shrink:0; margin-top:4px; }
     .stat-card.stat-hero { grid-column:span 2; }
     @media(min-width:1100px) { .stats-grid { grid-template-columns:repeat(4,1fr); } }
-    .values-hidden .stat-value, .values-hidden .stat-sub, .values-hidden .wallet-btc, .values-hidden .wallet-usd, .values-hidden .pie-total, .values-hidden .chart-subtitle { filter:blur(8px); user-select:none; pointer-events:none; }
+    .values-hidden .stat-value, .values-hidden .stat-sub, .values-hidden .wallet-btc, .values-hidden .wallet-usd, .values-hidden .pie-total, .values-hidden .chart-subtitle, .values-hidden .audit-value { filter:blur(8px); user-select:none; pointer-events:none; }
     .values-hidden .public-data .chart-subtitle { filter:none; user-select:auto; pointer-events:auto; }
     .scope-badge { display:inline-flex; align-items:center; padding:.16rem .45rem; border-radius:999px; border:1px solid var(--border-color); background:var(--bg-tertiary); color:var(--text-tertiary); font-size:.625rem; font-weight:700; letter-spacing:.05em; text-transform:uppercase; white-space:nowrap; }
 
@@ -1234,7 +1234,7 @@ function useThrottledCallback(fn, delay) {
 // Two versions on purpose: APP_VERSION is what the UI shows, BACKUP_SCHEMA_VERSION is a
 // data contract read by importers. Collapsing them guarantees pain at the first real
 // migration. Keep APP_VERSION in sync with the footer in index.html.
-const APP_VERSION = '6.1';
+const APP_VERSION = '6.2';
 const BACKUP_SCHEMA_VERSION = 2;
 const HISTORICAL_PRICE_CACHE_KEY = 'btc-price-history-v1';
 // Earliest daily candle Coinbase Exchange has for BTC-USD (checked against the API).
@@ -2229,6 +2229,66 @@ const txPortfolioDelta = (tx, toUnits = numOr) => {
     return -fee;
   }
   return 0;
+};
+// ─── Reported balances ───────────────────────────────────────────────────────────────
+// What an exchange or wallet app says a wallet holds: wallet.reportedBalance = { sats, at }, an
+// integer number of satoshis and the moment it was entered. It is a check on the records, never
+// an input to them: no balance, stat, chart, lot or export reads it.
+//
+// The comparison is with the tracked balance AS OF `at`, so a purchase made later doesn't turn a
+// match into a difference, while a missing older transaction added later does close the gap. A
+// row with only a date (stored at 12:00 UTC) counts if its day is not after the day of `at`.
+const parseReportedSats = (text, unit = 'btc') => {
+  const s = String(text ?? '').trim();
+  if(unit === 'sats') return /^(\d{1,16}|\d{1,3}(,\d{3})+)$/.test(s) ? checkedSats(s.replace(/,/g, '')) : null;
+  // No commas in BTC: "0,5" is a decimal comma to some and a typo to others.
+  const m = /^(\d{0,8})(?:\.(\d{0,8}))?$/.exec(s);
+  return m && (m[1] || m[2]) ? checkedSats((m[1] || '0') + (m[2] || '').padEnd(8, '0')) : null;
+};
+const checkedSats = digits => { const n = Number(digits); return n <= 21e14 ? n : null; };
+const reportedBalanceOf = w => {
+  const r = w && w.reportedBalance;
+  if(!r || typeof r !== 'object' || !Number.isSafeInteger(r.sats) || r.sats < 0) return null;
+  const atMs = typeof r.at === 'string' ? Date.parse(r.at) : NaN;
+  return Number.isFinite(atMs) ? { sats: r.sats, atMs } : null;
+};
+// → null when the wallet has no (valid) reported balance. diffSats = tracked − reported.
+const reconcileWallet = (transactions, wallet) => {
+  const rep = reportedBalanceOf(wallet);
+  if(!rep) return null;
+  const day = dayKeyUTC(rep.atMs);
+  let trackedSats = 0;
+  for(const tx of transactions) {
+    if(isNoonPlaceholder(tx) ? tx.datetimeUtc.slice(0, 10) > day : !(txInstant(tx) <= rep.atMs)) continue;
+    for(const [w, delta] of txWalletDeltas(tx, toSatsInt)) if(w === wallet.name) trackedSats += delta;
+  }
+  return { reportedSats: rep.sats, trackedSats, diffSats: trackedSats - rep.sats, atMs: rep.atMs };
+};
+
+// ─── Reward income by year ───────────────────────────────────────────────────────────
+// USD value at receipt per UTC calendar year (the day the CoinLedger export uses), newest first.
+// Only stored values are added up, in whole cents: a reward with none is counted in `missing`,
+// never guessed. excludeStats rewards stay out, as they do from every other income figure.
+const rewardIncomeByYear = transactions => {
+  const years = new Map();
+  for(const tx of transactions) {
+    if(!tx || tx.type !== 'Reward') continue;
+    const day = normalizeDate(tx.date);
+    if(!day) continue;
+    const year = day.slice(0, 4);
+    if(!years.has(year)) years.set(year, { year, count: 0, sats: 0, cents: 0, missing: 0, estimated: 0, excluded: 0, byCategory: {} });
+    const y = years.get(year);
+    if(tx.excludeStats) { y.excluded++; continue; }
+    y.count++;
+    y.sats += toSatsInt(tx.amount);
+    if(!hasUsdValue(tx)) { y.missing++; continue; }
+    const cents = Math.round(parseFloat(tx.usdValueAtReceipt) * 100);
+    const cat = REWARD_CATEGORIES.includes(tx.rewardCategory) ? tx.rewardCategory : REWARD_CATEGORIES[0];
+    y.cents += cents;
+    y.byCategory[cat] = (y.byCategory[cat] || 0) + cents;
+    if(tx.usdValueSource === 'estimated_backfill') y.estimated++;
+  }
+  return [...years.values()].sort((a, b) => b.year.localeCompare(a.year));
 };
 // USD per BTC to value a Reward at: its own price when one was entered, else that day's close.
 // Rewards are income at market value on receipt (and exported to CoinLedger that way), so they
@@ -3572,6 +3632,30 @@ const Indicators = (() => {
   };
   const weeklySma = (daily, candles, period = 200) => timeframeSma(daily, candles, period, '1w');
 
+  // ── Moving-average crosses ──
+  // Where the fast SMA of daily (or weekly) closes moves from one side of the slow one to the
+  // other: 'golden' upwards, 'death' downwards. Judged on completed closes only, so a cross never
+  // appears and then vanishes within a day. `t` is the daily candle whose close confirmed it (for
+  // weeks, the Sunday). Exactly equal averages are on neither side: the side before them stands
+  // until one is strictly above. A gap restarts the comparison, so nothing is inferred across it.
+  const maCrosses = (daily, fast = 50, slow = 200, timeframe = '1d') => {
+    if(!hasOwn(TIMEFRAMES, timeframe)) fail(`timeframe must be one of ${Object.keys(TIMEFRAMES).join(', ')}`);
+    const STEP = TIMEFRAMES[timeframe];
+    const closes = list(daily).filter(d => d && !d.partial && isNum(d.t) && isNum(d.c)
+      && d.t === Candles.bucketStart(d.t, timeframe) + STEP - DAY_SEC).sort((a, b) => a.t - b.t);
+    const f = timeframeSma(closes, closes, fast, timeframe), s = timeframeSma(closes, closes, slow, timeframe);
+    const out = [];
+    let side = 0;
+    closes.forEach((c, i) => {
+      if(f[i] == null || s[i] == null) { side = 0; return; }
+      const now = Math.sign(f[i] - s[i]);
+      if(!now) return;
+      if(side && now !== side) out.push({ t: c.t, kind: now > 0 ? 'golden' : 'death' });
+      side = now;
+    });
+    return out;
+  };
+
   // ── Returns (§11) ──
   const simple = (a, b) => b / a - 1;
   const log = (a, b) => Math.log(b / a);
@@ -3688,7 +3772,7 @@ const Indicators = (() => {
 
   return Object.freeze({
     SOURCES, CATEGORIES, ATH_SEED, ATH_SEED_VERIFIED, PERIOD_MIN, PERIOD_MAX,
-    definitions: DEFINITIONS, ids: IDS, get, resolveSettings, calculateSegmented, annualizationFactor, timeframeSma, weeklySma,
+    definitions: DEFINITIONS, ids: IDS, get, resolveSettings, calculateSegmented, annualizationFactor, timeframeSma, weeklySma, maCrosses,
     returns, extremes, drawdown, previousAth, athLabels,
   });
 })();
@@ -3705,9 +3789,9 @@ const Indicators = (() => {
 //   volume: bool, indicators: { sma: { periods: [n…], source }, ema: { periods, source },
 //   bollinger: { on, period, multiplier }, rsi: { on, period }, macd: { on, fast, slow, signal },
 //   atr: { on, period }, volatility: { on, period }, ma50d: { on }, ma200d: { on },
-//   ma50w: { on }, ma200w: { on } },
+//   ma50w: { on }, ma200w: { on }, crosses: { on } },
 //   (ma50d / ma200d / ma50w / ma200w: the 50/200-day and 50/200-week SMAs drawn on any interval; URL
-//   ma50d=1 etc., part of the indicator group.)
+//   ma50d=1 etc., part of the indicator group. crosses: markers where 50 crosses 200, likewise.)
 //   personal: { showTx, purchases, sales, rewards, transfers: bool, wallets: null | [name…],
 //     avgLine: 'off'|'current'|'historical', balancePane: bool } }
 //
@@ -3718,7 +3802,7 @@ const Indicators = (() => {
 // stay on this device like everything else in settings.market.
 //
 // URL rules: each parameter overrides the stored value on its own and an invalid one is ignored.
-// The indicator parameters (sma ema rsi macd bb atr hv ma50d ma200d ma50w ma200w) count as one group: when at least one
+// The indicator parameters (sma ema rsi macd bb atr hv ma50d ma200d ma50w ma200w crosses) count as one group: when at least one
 // of them is valid the URL describes the whole indicator set, so an indicator it leaves out is
 // off (its stored settings are kept); with none of them the stored indicator set stands. The
 // SMA/EMA price source is a stored setting only; the URL leaves it as it is.
@@ -3729,8 +3813,9 @@ const { normalizeMarketPrefs, parseMarketHash, formatMarketHash } = (() => {
     bollinger: ['period', 'multiplier'], rsi: ['period'], macd: ['fast', 'slow', 'signal'],
     atr: ['period'], volatility: ['period'],
   });
-  // Fixed-timeframe moving averages (Indicators.timeframeSma): on/off only, URL `<id>=1`.
-  const FIXED_MAS = Object.freeze(['ma50d', 'ma200d', 'ma50w', 'ma200w']);
+  // On/off only, URL `<id>=1`: the fixed-timeframe moving averages (Indicators.timeframeSma) and
+  // their crosses (Indicators.maCrosses).
+  const SWITCHES = Object.freeze(['ma50d', 'ma200d', 'ma50w', 'ma200w', 'crosses']);
   const HASH_KEY = Object.freeze({ sma: 'sma', ema: 'ema', bollinger: 'bb', rsi: 'rsi', macd: 'macd', atr: 'atr', volatility: 'hv' });
   const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
   const own = (o, k) => isObj(o) && Object.prototype.hasOwnProperty.call(o, k);
@@ -3754,7 +3839,7 @@ const { normalizeMarketPrefs, parseMarketHash, formatMarketHash } = (() => {
   const defaults = () => {
     const indicators = { sma: { periods: [], source: 'close' }, ema: { periods: [], source: 'close' } };
     for(const [id, keys] of Object.entries(SINGLE)) indicators[id] = { on: false, ...pick(Indicators.get(id).defaults, keys) };
-    for(const id of FIXED_MAS) indicators[id] = { on: false };
+    for(const id of SWITCHES) indicators[id] = { on: false };
     return { range: '1Y', intervals: {}, scale: 'linear', volume: true, indicators, personal: personalDefaults() };
   };
   const normLines = (id, raw) => {
@@ -3787,7 +3872,7 @@ const { normalizeMarketPrefs, parseMarketHash, formatMarketHash } = (() => {
     out.indicators.sma = normLines('sma', ind.sma);
     out.indicators.ema = normLines('ema', ind.ema);
     for(const id of Object.keys(SINGLE)) out.indicators[id] = normSingle(id, ind[id]);
-    for(const id of FIXED_MAS) out.indicators[id] = { on: own(ind[id], 'on') && ind[id].on === true };
+    for(const id of SWITCHES) out.indicators[id] = { on: own(ind[id], 'on') && ind[id].on === true };
     out.personal = normPersonal(raw.personal);
     return out;
   };
@@ -3841,14 +3926,14 @@ const { normalizeMarketPrefs, parseMarketHash, formatMarketHash } = (() => {
         const p = v === null ? null : parseIndicator(id, v, prefs.indicators);
         if(p) found[id] = p;
       }
-      for(const id of FIXED_MAS) if(get(id) === '1') found[id] = { on: true };
+      for(const id of SWITCHES) if(get(id) === '1') found[id] = { on: true };
       if(Object.keys(found).length) {
         for(const id of Object.keys(HASH_KEY)) {
           const cur = prefs.indicators[id];
           if(id === 'sma' || id === 'ema') prefs.indicators[id] = { ...cur, periods: found[id] ? found[id].periods : [] };
           else prefs.indicators[id] = { ...cur, ...(found[id] || { on: false }) };
         }
-        for(const id of FIXED_MAS) prefs.indicators[id] = { on: !!found[id] };
+        for(const id of SWITCHES) prefs.indicators[id] = { on: !!found[id] };
       }
       return normalizeMarketPrefs(prefs);
     } catch { return normalizeMarketPrefs(basePrefs); }
@@ -3868,7 +3953,7 @@ const { normalizeMarketPrefs, parseMarketHash, formatMarketHash } = (() => {
     if(ind.bollinger.on) parts.push(`bb=${ind.bollinger.period},${ind.bollinger.multiplier}`);
     if(ind.atr.on) parts.push(`atr=${ind.atr.period}`);
     if(ind.volatility.on) parts.push(`hv=${ind.volatility.period}`);
-    for(const id of FIXED_MAS) if(ind[id].on) parts.push(`${id}=1`);
+    for(const id of SWITCHES) if(ind[id].on) parts.push(`${id}=1`);
     parts.push(`vol=${p.volume ? 1 : 0}`);
     return `#market?${parts.join('&')}`;
   };
@@ -6570,7 +6655,8 @@ function createChartAdapter(container, { theme = 'light', mode = 'inline' } = {}
   // price (number → drawn at that exact price, else null), color, text, size }]. A marker whose
   // time is not a candle on screen is dropped: the library only draws markers on bars. Clicks
   // and taps come back as { id } or null (empty chart space): the library's own hit test first,
-  // then the nearest marker within MARKER_HIT_PX, since its tolerance is a few pixels.
+  // then the nearest marker within MARKER_HIT_PX, since its tolerance is a few pixels. A marker
+  // with `passive: true` is only drawn: it is never hit and never hides one that can be.
   let markerApi = null;
   let markerList = [];
   const markerSubs = new Set();
@@ -6598,6 +6684,7 @@ function createChartAdapter(container, { theme = 'light', mode = 'inline' } = {}
     const ts = chart.timeScale();
     let best = null, bestD = Infinity;
     for(const m of markerList) {
+      if(m.passive) continue;
       const mx = ts.timeToCoordinate(m.t);
       if(mx == null || Math.abs(mx - x) > MARKER_HIT_PX) continue;
       const my = markerY(m);
@@ -6610,6 +6697,7 @@ function createChartAdapter(container, { theme = 'light', mode = 'inline' } = {}
   const onClick = p => {
     if(!markerSubs.size) return;
     let id = p?.hoveredInfo?.objectKind === 'series-marker' ? p.hoveredInfo.objectId : null;
+    if(id != null && markerList.some(m => m.id === id && m.passive)) id = null;
     if(id == null && p?.point && (p.paneIndex ?? 0) === 0) id = nearestMarker(p.point.x, p.point.y);
     if(id != null && !markerList.some(m => m.id === id)) id = null;
     emit(markerSubs, id == null ? null : { id });
@@ -6857,6 +6945,29 @@ const MKT_FIXED_MAS = [
   { id: 'ma50w', period: 50, timeframe: '1w', label: '50W MA', name: '50-Week Moving Average', color: ['#15803d', '#22c55e'] },
   { id: 'ma200w', period: 200, timeframe: '1w', label: '200W MA', name: '200-Week Moving Average', color: ['#0891b2', '#06b6d4'] },
 ];
+// 50/200 crosses (Indicators.maCrosses): drawn as markers when switched on, and always in the summary.
+const MKT_CROSS_PAIRS = [
+  { id: 'cross50d200d', fast: 50, slow: 200, timeframe: '1d', label: '50D/200D', short: '' },
+  { id: 'cross50w200w', fast: 50, slow: 200, timeframe: '1w', label: '50W/200W', short: ' W' },
+];
+const MKT_CROSS = {
+  golden: { name: 'Golden cross', text: 'Golden', shape: 'arrowUp', position: 'belowBar', color: ['#a16207', '#facc15'] },
+  death: { name: 'Death cross', text: 'Death', shape: 'arrowDown', position: 'aboveBar', color: ['#334155', '#cbd5e1'] },
+};
+const mktCrosses = (daily, nowSec) => {
+  const done = daily.filter(c => c.t + 86400 <= nowSec);
+  return Object.fromEntries(MKT_CROSS_PAIRS.map(p => [p.id, Indicators.maCrosses(done, p.fast, p.slow, p.timeframe)]));
+};
+// Presets replace the whole indicator set; each indicator keeps its own settings (periods etc.).
+const MKT_PRESETS = [
+  { id: 'long', label: 'Long-term', on: ['ma50w', 'ma200w'], tip: '50-week and 200-week averages' },
+  { id: 'trend', label: 'Trend', on: ['ma50d', 'ma200d', 'rsi'], tip: '50-day and 200-day averages with RSI' },
+  { id: 'none', label: 'None', on: [], tip: 'Turn every indicator off' },
+];
+const mktPresetIndicators = (ind, preset) => Object.fromEntries(Object.entries(ind).map(([id, v]) =>
+  [id, id === 'sma' || id === 'ema' ? { ...v, periods: [] } : { ...v, on: preset.on.includes(id) }]));
+const mktPresetActive = (ind, preset) => Object.entries(ind).every(([id, v]) =>
+  id === 'sma' || id === 'ema' ? !v.periods.length : v.on === preset.on.includes(id));
 const MKT_PANE_ORDER = { rsi: 1, macd: 2, atr: 3, volatility: 4 };
 const MKT_PANE_LABEL = { rsi: 'RSI', macd: 'MACD', atr: 'ATR', volatility: 'Historical Volatility' };
 function marketIndicatorSpecs(prefs, theme) {
@@ -6899,7 +7010,7 @@ const mktFormatValue = (v, format) => v == null || !Number.isFinite(v) ? '—'
   : format === 'usd' ? fmtUSD(v) : format === 'percent' ? `${(v * 100).toFixed(1)}%` : v.toFixed(2);
 const mktIndicatorCount = prefs => {
   const i = prefs.indicators;
-  return i.sma.periods.length + i.ema.periods.length + [...MKT_FIXED_MAS.map(f => f.id), 'bollinger', 'rsi', 'macd', 'atr', 'volatility'].filter(k => i[k].on).length;
+  return i.sma.periods.length + i.ema.periods.length + [...MKT_FIXED_MAS.map(f => f.id), 'crosses', 'bollinger', 'rsi', 'macd', 'atr', 'volatility'].filter(k => i[k].on).length;
 };
 // Mirrored on <html data-market-indicator-runs> so a test can prove that inspecting candles
 // does not recompute indicators.
@@ -7078,6 +7189,16 @@ function MarketIndicatorPanel({ prefs, update, maxPanes, narrow, otherPanes = 0 
   const single = (id, name, fields) => <MarketSingleIndicator id={id} name={name} fields={fields} prefs={prefs} update={update} onToggle={onToggle} />;
   return (
     <div className="mkt-ind-panel">
+      <section aria-labelledby="mkt-cat-presets">
+        <h3 id="mkt-cat-presets">Presets</h3>
+        <div className="mkt-chips" role="group" aria-label="Indicator presets">
+          {MKT_PRESETS.map(p => (
+            <button key={p.id} type="button" className="mkt-btn" title={p.tip} data-preset={p.id} aria-pressed={mktPresetActive(prefs.indicators, p)}
+              onClick={() => { setNote(''); update(x => ({ ...x, indicators: mktPresetIndicators(x.indicators, p) })); }}>{p.label}</button>
+          ))}
+        </div>
+        <p className="mkt-ind-note">Long-term is the 50-week and 200-week averages; Trend is the 50-day and 200-day averages with RSI. A preset replaces the indicators that are on now.</p>
+      </section>
       <section aria-labelledby="mkt-cat-trend">
         <h3 id="mkt-cat-trend">Trend</h3>
         <MarketLineFamily id="sma" name="Simple Moving Average (SMA)" prefs={prefs} update={update} />
@@ -7088,6 +7209,10 @@ function MarketIndicatorPanel({ prefs, update, maxPanes, narrow, otherPanes = 0 
           </div>
         ))}
         <p className="mkt-ind-note">SMA and EMA periods count the candles on screen: SMA 200 is 200 hours on hourly candles. The 50-day, 200-day, 50-week and 200-week averages always mean days or weeks, from the daily history on this device, on every interval. The 50-week line needs about a year of it, the 200-week line about four.</p>
+        <div className="mkt-ind" data-indicator="crosses">
+          <MktSwitch on={prefs.indicators.crosses.on} label="Golden and death crosses" onChange={on => onToggle('crosses', on)} />
+          <p className="mkt-ind-note">Marks where the 50-day average crosses the 200-day (and, marked W, the 50-week the 200-week): golden upwards, death downwards. Judged on completed closes. The averages lag, so a cross describes the past; it is not a forecast.</p>
+        </div>
       </section>
       <section aria-labelledby="mkt-cat-momentum">
         <h3 id="mkt-cat-momentum">Momentum</h3>
@@ -7116,7 +7241,7 @@ function MarketIndicatorPanel({ prefs, update, maxPanes, narrow, otherPanes = 0 
 // Daily figures use completed daily candles held on this device (the background backfill fills
 // them); "today" is the forming day. A figure whose input is missing is "—", never estimated.
 // Nothing is called an all-time high: Indicators.athLabels decides the wording (decision D18).
-function marketSummary({ daily, candles, interval, price, nowSec, earliestSec }) {
+function marketSummary({ daily, candles, interval, price, nowSec, earliestSec, crosses }) {
   const DAY = 86400, today = Candles.bucketStart(nowSec, '1d');
   const done = daily.filter(c => c.t + DAY <= nowSec);
   const fresh = done.length > 0 && done[done.length - 1].t === today - DAY; // yesterday is held
@@ -7167,6 +7292,7 @@ function marketSummary({ daily, candles, interval, price, nowSec, earliestSec })
     sma200Dist: sma200 != null && p != null ? Indicators.returns.simple(sma200, p) : null,
     sma50w, sma50wDist: sma50w != null ? Indicators.returns.simple(sma50w, p) : null,
     sma200w, sma200wDist: sma200w != null ? Indicators.returns.simple(sma200w, p) : null,
+    lastCross: Object.fromEntries(MKT_CROSS_PAIRS.map(x => [x.id, crosses[x.id][crosses[x.id].length - 1] || null])),
     rsi14: last('rsi', { period: 14 }, 'rsi'),
     atr14: last('atr', { period: 14 }, 'atr'),
     hv30: last('volatility', { period: 30 }, 'volatility'),
@@ -7216,6 +7342,11 @@ function MarketSummaryView({ s, rangeName, interval }) {
           'Average of the last 50 weekly closes (weeks start Monday, UTC), with the current price as this week’s close.')}
         {item('sma200w', '200-week MA', s.sma200w, usd(s.sma200w), s.sma200wDist == null ? null : `price ${mktPct(s.sma200wDist)} from it`,
           'Average of the last 200 weekly closes (weeks start Monday, UTC), with the current price as this week’s close.')}
+        {MKT_CROSS_PAIRS.map(x => {
+          const c = s.lastCross[x.id];
+          return item(x.id, `Latest ${x.label} cross`, c ? c.t : null, c ? MKT_CROSS[c.kind].name : '—', c ? `on ${mktDay(c.t)}` : null,
+            'Golden: the 50 average rose above the 200. Death: it fell below. Judged on completed closes in the history on this device.');
+        })}
         {item('rsi14', 'RSI 14 (daily)', s.rsi14, s.rsi14 == null ? '—' : s.rsi14.toFixed(1))}
         {item('atr14', 'ATR 14 (daily)', s.atr14, usd(s.atr14))}
         {item('hv30', '30-day volatility', s.hv30, s.hv30 == null ? '—' : `${(s.hv30 * 100).toFixed(1)}%`, 'annualized', 'Sample standard deviation of 30 daily log returns, times √365.')}
@@ -7905,9 +8036,10 @@ function MarketView({ theme, btcPrice, priceUpdatedAt, storedPrefs = null, onPre
     return () => { alive = false; };
   }, [dailyTrigger]);
   const today = Candles.bucketStart(nowSec, '1d');
+  const crosses = useMemo(() => mktCrosses(daily, Math.floor(Date.now() / 1000)), [daily, today]);
   const summary = useMemo(() => display?.length && view ? marketSummary({
-    daily, candles: display, interval: view.interval, price: btcPrice, nowSec: Math.floor(Date.now() / 1000), earliestSec,
-  }) : null, [daily, display, view?.interval, btcPrice, earliestSec, today]);
+    daily, candles: display, interval: view.interval, price: btcPrice, nowSec: Math.floor(Date.now() / 1000), earliestSec, crosses,
+  }) : null, [daily, crosses, display, view?.interval, btcPrice, earliestSec, today]);
 
   // ── the user's transactions: rows, markers, Average Acquisition Price, balance ──
   const txById = useMemo(() => new Map(txList.map(t => [t.id, t])), [transactions]);
@@ -7947,14 +8079,23 @@ function MarketView({ theme, btcPrice, priceUpdatedAt, storedPrefs = null, onPre
   }, [chartTxs, txFilters, personal.showTx, viewInterval, firstT, endT, indexOfT]);
   const markedCount = useMemo(() => [...markers.values()].reduce((n, m) => n + m.count, 0), [markers]);
   const selMarker = sel ? (sel.txId != null ? [...markers.values()].find(m => m.ids.includes(sel.txId)) : markers.get(sel.key)) || null : null;
+  // A cross sits on the candle that holds the end of the day (or week) whose close confirmed it.
+  const crossMarkers = useMemo(() => {
+    if(!prefs.indicators.crosses.on || !viewInterval) return [];
+    return MKT_CROSS_PAIRS.flatMap(p => crosses[p.id].map(c => {
+      const st = MKT_CROSS[c.kind];
+      return { id: `${p.id}|${c.t}`, passive: true, t: Candles.bucketStart(c.t + 86400 - 1, viewInterval), shape: st.shape, position: st.position,
+        color: st.color[theme === 'dark' ? 1 : 0], price: null, text: st.text + p.short, size: 1 };
+    }));
+  }, [prefs.indicators.crosses.on, crosses, viewInterval, theme]);
   useEffect(() => {
     if(!adapter || !view) return;
-    adapter.setMarkers([...markers.values()].map(m => {
+    adapter.setMarkers([...crossMarkers, ...[...markers.values()].map(m => {
       const st = MKT_MARKER[m.category];
       return { id: m.key, t: m.t, shape: st.shape, position: st.position, color: mktMarkerColor(theme, m.category, m.estimated),
         price: m.count === 1 && !m.estimated ? m.price : null, text: mktMarkerText(m), size: selMarker && selMarker.key === m.key ? 2 : 1 };
-    }));
-  }, [adapter, view, markers, theme, selMarker?.key]);
+    })]);
+  }, [adapter, view, markers, crossMarkers, theme, selMarker?.key]);
 
   const aap = useMemo(() => hasTx ? PersonalMarket.avgAcquisition(txList, { candlesDaily: daily, nowSec: Math.floor(Date.now() / 1000), wallets: scope }) : null,
     [transactions, daily, today, scope]);
@@ -8536,6 +8677,52 @@ function MarketView({ theme, btcPrice, priceUpdatedAt, storedPrefs = null, onPre
 // with it every chart: RSI segments and MA paths over thousands of points, rebuilt per key.
 // Memoised on props, which are all state, memo results or the stable updateSettings below.
 const MemoDashboardCharts = React.memo(DashboardCharts);
+
+// One wallet's reported balance in the Reconciliation Audit: enter it, see the difference in sats.
+function ReportedBalance({ wallet, transactions, onSave }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const unit = BTC_DISPLAY_UNIT === 'sats' ? 'sats' : 'btc';
+  const r = useMemo(() => reconcileWallet(transactions, wallet), [transactions, wallet]);
+  const inputId = `reported-${wallet.id || wallet.name}`;
+  const open = () => { setText(r ? (unit === 'sats' ? String(r.reportedSats) : fmtBTC(r.reportedSats / 1e8)) : ''); setError(''); setEditing(true); };
+  const submit = e => {
+    e.preventDefault();
+    const sats = parseReportedSats(text, unit);
+    if(sats === null) { setError(unit === 'sats' ? 'Enter a whole number of sats.' : 'Enter an amount in BTC, such as 0.12345678.'); return; }
+    onSave(wallet, { sats, at: new Date().toISOString() });
+    setEditing(false);
+  };
+  const wrap = { flexBasis:'100%', display:'flex', flexWrap:'wrap', alignItems:'center', gap:'.5rem', marginTop:'.375rem', fontSize:'.75rem', color:'var(--text-secondary)' };
+  if(editing) return (
+    <form style={wrap} onSubmit={submit} data-reported-form={wallet.name}>
+      <label htmlFor={inputId}>Balance shown by {wallet.name} now ({btcUnit()})</label>
+      <input id={inputId} className="form-input" autoFocus inputMode="decimal" autoComplete="off" value={text} aria-invalid={!!error}
+        aria-describedby={error ? inputId + '-error' : undefined} onChange={e => { setText(e.target.value); setError(''); }} style={{width:180}} />
+      <button type="submit" className="btn btn-primary btn-sm">Save</button>
+      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEditing(false)}>Cancel</button>
+      {error && <span id={inputId + '-error'} role="alert" style={{color:'var(--red)'}}>{error}</span>}
+    </form>
+  );
+  if(!r) return (
+    <div style={wrap}><button type="button" className="btn btn-secondary btn-sm" aria-label={`Enter reported balance for ${wallet.name}`} onClick={open}>Enter reported balance</button></div>
+  );
+  const off = Math.abs(r.diffSats).toLocaleString('en-US');
+  return (
+    <div style={wrap} data-reported={wallet.name} data-diff-sats={r.diffSats}>
+      <span>Reported <span className="mkt-private">{fmtBTC(r.reportedSats / 1e8)} {btcUnit()}</span> on {fmtDate(localDateKey(new Date(r.atMs)))}</span>
+      {r.diffSats === 0
+        ? <strong style={{color:'var(--green)'}}>✓ Matches</strong>
+        : <strong style={{color:'var(--red)'}}>⚠ SatLedger is {off} {off === '1' ? 'sat' : 'sats'} {r.diffSats > 0 ? 'higher' : 'lower'}</strong>}
+      {r.diffSats !== 0 && <InfoTip text={r.diffSats > 0
+        ? 'Usually a sale, withdrawal or network fee that was not recorded, or a buy entered twice.'
+        : 'Usually a buy, reward or deposit that was not recorded, or a sale entered twice.'} />}
+      <button type="button" className="btn btn-secondary btn-sm" aria-label={`Update reported balance for ${wallet.name}`} onClick={open}>Update</button>
+      <button type="button" className="btn btn-secondary btn-sm" aria-label={`Clear reported balance for ${wallet.name}`} onClick={() => onSave(wallet, null)}>Clear</button>
+    </div>
+  );
+}
 
 function App() {
   const [transactions, setTransactions] = useState(() =>
@@ -9373,6 +9560,8 @@ function App() {
         local: `${localWals.length}${onlyLocal.length ? ` — only here: ${onlyLocal.join(', ')}` : ''}`,
         remote: `${remoteWals.length}${onlyRemote.length ? ` — only on Drive: ${onlyRemote.join(', ')}` : ''}`,
       });
+    } else if(stableStringify(localWals) !== stableStringify(remoteWals)) {
+      rows.push({ label:'Wallet details', local:'differ', remote:'differ' }); // archived, lot method, reported balance…
     }
     const localVault = !!vaultRef.current, remoteVault = !!remote?.vault;
     if(localVault !== remoteVault) {
@@ -9839,6 +10028,8 @@ function App() {
     return { totalBought, totalSold, totalFeesBTC, costBasis, costPoolBtc: runningBTC, rewardsIncome, currentValue, unrealized };
   }, [transactions, btcPrice, trackedHoldings, historicalPrices]);
 
+  const rewardYears = useMemo(() => rewardIncomeByYear(transactions), [transactions]);
+
   // ─── Lot record self-audit: saved records vs. a fresh replay (read-only) ─────
   const lotAudit = useMemo(() => lotRecordAudit(transactions, { prices: historicalPrices, methodFor: w => lotMethodFor(wallets, w) }),
     [transactions, wallets, historicalPrices]);
@@ -10194,6 +10385,16 @@ function App() {
   };
   const removeWallet = (target) => {
     const nw = walletsRef.current.filter(w => !sameWallet(w, target));
+    setWallets(nw); save(transactionsRef.current, nw);
+  };
+
+  // reported: { sats, at }, or null to clear it. See reconcileWallet.
+  const saveReportedBalance = (target, reported) => {
+    const nw = walletsRef.current.map(w => {
+      if(!sameWallet(w, target)) return w;
+      const { reportedBalance, ...rest } = w;
+      return reported ? { ...rest, reportedBalance: reported } : rest;
+    });
     setWallets(nw); save(transactionsRef.current, nw);
   };
 
@@ -11160,13 +11361,13 @@ function App() {
               <div className="card-header"><div className="card-title">Reconciliation Audit</div></div>
               <div className="card-body">
                 <p style={{fontSize:'.8125rem',color:'var(--text-secondary)',marginBottom:'1rem'}}>
-                  Compare tracked holdings against your registered wallets. Holdings calculated from transactions only — does not pull live blockchain data.
+                  Compare tracked holdings against your registered wallets. Holdings calculated from transactions only — does not pull live blockchain data. Enter the balance your exchange or wallet app shows to see any difference in sats, as of the moment you enter it.
                 </p>
                 {wallets.map(w=>{
                   const tracked = walletHoldings[w.name]||0;
                   const status = walletBalanceStatus(tracked, w.archived);
                   return (
-                    <div key={w.id} className="audit-row">
+                    <div key={w.id} className="audit-row" style={{flexWrap:'wrap'}}>
                       <div style={{display:'flex',alignItems:'center',gap:'.5rem'}}>
                         <span className="audit-label">{w.name}</span>
                         <span className="wallet-type-badge" style={{fontSize:'.5625rem'}}>{w.type}</span>
@@ -11178,6 +11379,7 @@ function App() {
                         {status==='muted' && <span style={{marginLeft:'.5rem',fontSize:'.75rem',color:'var(--text-tertiary)'}}>empty</span>}
                         {status==='warn' && <span style={{marginLeft:'.5rem',fontSize:'.75rem',color:'#d97706'}}>no transactions yet</span>}
                       </div>
+                      <ReportedBalance wallet={w} transactions={transactions} onSave={saveReportedBalance} />
                     </div>
                   );
                 })}
@@ -11744,6 +11946,33 @@ function App() {
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* Reward income by year */}
+            {rewardYears.length > 0 && (
+            <div className="card" data-reward-years>
+              <div className="card-header"><div className="card-title">Reward Income by Year</div></div>
+              <div className="card-body">
+                <p style={{fontSize:'.8125rem',color:'var(--text-secondary)',lineHeight:1.6,marginBottom:'.75rem'}}>
+                  USD value of your rewards when you received them, by UTC calendar year. For reference only; CoinLedger remains your tax report. Whether a reward counts as income depends on its kind, so check cash back with your tax adviser.
+                </p>
+                {rewardYears.map(y => (
+                  <div key={y.year} className="audit-row" data-reward-year={y.year}>
+                    <div>
+                      <strong>{y.year}</strong>
+                      <div style={{fontSize:'.75rem',color:'var(--text-secondary)',marginTop:'.125rem',lineHeight:1.6}}>
+                        {y.count} reward{y.count===1?'':'s'}<span className="mkt-private"> · {fmtBTC(y.sats/1e8)} {btcUnit()}
+                        {REWARD_CATEGORIES.filter(c => y.byCategory[c] !== undefined).map(c => <span key={c}> · {REWARD_CATEGORY_LABELS[c]} {fmtUSD(y.byCategory[c]/100)}</span>)}</span>
+                        {y.estimated > 0 && <div>{y.estimated} use{y.estimated===1?'s':''} an estimated value (that day's close)</div>}
+                        {y.missing > 0 && <div style={{color:'#d97706'}}>⚠ {y.missing} {y.missing===1?'has':'have'} no USD value and {y.missing===1?'is':'are'} not in this total. Use Backfill above.</div>}
+                        {y.excluded > 0 && <div>{y.excluded} excluded from stats {y.excluded===1?'is':'are'} not counted</div>}
+                      </div>
+                    </div>
+                    <span className="audit-value">{fmtUSD(y.cents/100)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
             )}
 
             {/* Tax Export */}

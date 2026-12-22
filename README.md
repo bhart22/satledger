@@ -26,9 +26,12 @@ A personal Bitcoin portfolio tracker that runs entirely in your browser. No serv
 - **Sample charts** — Preview all visualizations with sample data before adding transactions
 - **Chart controls** — Reorder, show/hide, and expand any chart; date range filters (3M, 6M, 1Y, 5Y, YTD, All, Custom)
 
+- **Reward income by year** — USD value at receipt per calendar year, by category (Settings → Export)
+- **Reported balances** — Enter what an exchange or wallet app shows and see the difference in sats (Settings → Wallets → Reconciliation Audit)
+
 ### Market
 - **Live BTC/USD chart** — Current price, 24-hour change, candlesticks with volume from Coinbase; ranges from 1D to ALL (the provider's full history) with 1m to 1w candles, linear or log scale, zoom, pan and an expanded full-screen view
-- **Technical indicators** — SMA, EMA, Bollinger Bands on the price; RSI, MACD, ATR and Historical Volatility in synchronized panes; a market summary (range return, highs and lows, All-Time High and drawdown, SMA 50/200 distance, volatility)
+- **Technical indicators** — SMA, EMA, Bollinger Bands on the price; RSI, MACD, ATR and Historical Volatility in synchronized panes; 50/200-day and 50/200-week averages with golden and death crosses; one-tap presets; a market summary (range return, highs and lows, All-Time High and drawdown, SMA 50/200 distance, volatility)
 - **Your transactions on the chart** — Purchases, sales, rewards and (optionally) transfers as markers that group when they overlap; tap one for its details and the market just before it, or jump between a marker and its row in Transactions
 - **Average Acquisition Price** — An analytical average of what your BTC cost to acquire (fees and rewards included), as a figure and a line, plus a BTC Balance pane, a summary of each range and tables of acquisitions by market conditions. Market analytics are separate from tax lots and never change the CoinLedger export
 - **Phones, keyboards and screen readers** — Bottom sheets, a sideways-scrolling toolbar, an automatic full-screen chart in landscape, keyboard control of the chart with spoken updates, and a "View as table" list of the transactions on screen
