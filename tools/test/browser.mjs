@@ -408,6 +408,43 @@ console.log('\n[reconciliation audit colours]');
     const row=[...document.querySelectorAll('.audit-row')].find(r=>/Total Tracked/.test(r.textContent));
     const v=row?.querySelector('.audit-value');
     return !!v && !v.classList.contains('audit-ok');`));
+
+  // Reported balance: entered in the display unit, compared in exact sats, stored on the wallet.
+  const setInput = (sel, v) => evaluate(`const i = document.querySelector('${sel}'); if(!i) return false;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '${v}');
+    i.dispatchEvent(new Event('input', { bubbles: true })); return true;`);
+  const FORM = '[data-reported-form="ActiveHolds"]';
+  const submit = async v => { await setInput(FORM + ' input', v); await wait(80);
+    await evaluate(`document.querySelector('${FORM} button[type=submit]')?.click(); return 1;`); await wait(200); };
+  const reported = () => evaluate(`const d = document.querySelector('[data-reported="ActiveHolds"]');
+    return { diff: d ? d.dataset.diffSats : null, text: d ? d.textContent : '', stored: JSON.parse(localStorage.getItem('btc-wallets')).find(w => w.id === 'w5').reportedBalance || null,
+      pending: !!localStorage.getItem('btc-pending-push') };`);
+  await evaluate(`document.querySelector('[aria-label="Enter reported balance for ActiveHolds"]').click(); return 1;`); await wait(150);
+  await submit('0.25');
+  check('a reported balance that is not whole sats is refused', /whole number of sats/.test(await evaluate(`return document.querySelector('${FORM} [role=alert]')?.textContent || '';`))
+    && (await reported()).stored === null);
+  await submit('25,001,806');
+  let rep = await reported();
+  check('a reported balance shows the difference in sats', rep.diff === '-1806' && /1,806 sats lower/.test(rep.text), JSON.stringify(rep));
+  check('it is stored on the wallet as integer sats with its time, and marked for sync', rep.stored?.sats === 25001806 && !!Date.parse(rep.stored?.at) && rep.pending, JSON.stringify(rep));
+  await evaluate(`document.querySelector('[aria-label="Update reported balance for ActiveHolds"]').click(); return 1;`); await wait(150);
+  await submit('25000000');
+  rep = await reported();
+  check('an equal balance reads as a match', rep.diff === '0' && /Matches/.test(rep.text), JSON.stringify(rep));
+  await evaluate(`document.querySelector('[aria-label="Clear reported balance for ActiveHolds"]').click(); return 1;`); await wait(150);
+  check('clearing removes it from the wallet', (await reported()).stored === null);
+}
+
+console.log('\n[reward income by year]');
+{
+  const rw = (id, date, usd, o = {}) => tx({ id, date, type:'Reward', amount:'0.001', price:'', totalUsd:'', usdValueAtReceipt:usd, usdValueSource:'manual', rewardCategory:'cash_back', ...o });
+  await seed({ 'btc-tx-v2': [rw('r1','2024-03-01','40.10'), rw('r2','2024-04-01','2.05',{ rewardCategory:'interest' }), rw('r3','2024-05-01',''), rw('r4','2025-01-02','90')], 'btc-wallets': WALLETS });
+  await reload();
+  await openSettingsTab('Export');
+  await wait(300);
+  const years = await evaluate(`return [...document.querySelectorAll('[data-reward-year]')].map(r => ({ y: r.dataset.rewardYear, total: r.querySelector('.audit-value').textContent, text: r.textContent }));`);
+  check('one total per year, newest first', years.map(y => y.y + ' ' + y.total).join('|') === '2025 $90.00|2024 $42.15', JSON.stringify(years));
+  check('a reward without a USD value is called out, not guessed', /1 has no USD value/.test(years[1]?.text) && /Interest \$2\.05/.test(years[1]?.text), JSON.stringify(years[1]));
 }
 
 // ── accessible names ────────────────────────────────────────────────────────
@@ -1203,6 +1240,10 @@ console.log('\n[Market candle store]');
   check('bottom nav: Market is second', bar?.labels?.[1] === 'Market', JSON.stringify(bar));
   // With Wallets and Export moved into Settings the bar may fit outright; the fade must then stay off.
   check('bottom nav shows the trailing fade exactly when it overflows', bar?.more === (bar?.overflow ? '1' : '0'), JSON.stringify(bar));
+  // Labels that widen after the bar is drawn, as when the web font arrives late on a slow line.
+  const widen = px => evaluate(`document.querySelectorAll('.mobile-bottom-nav-item').forEach(b => b.style.minWidth = '${px}'); return 1;`).then(() => wait(200))
+    .then(() => evaluate(`return document.querySelector('.mobile-bottom-nav').dataset.more;`));
+  check('…and keeps up when the labels change width later', (await widen('110px')) === '1' && (await widen('')) === (bar?.overflow ? '1' : '0'));
   await evaluate(`const items = document.querySelectorAll('.mobile-bottom-nav-item'); items[items.length - 1].click(); return 1;`);
   await wait(900);
   const inView = await evaluate(`const row = document.querySelector('.mobile-bottom-nav-row'), items = row.querySelectorAll('.mobile-bottom-nav-item');
@@ -1232,7 +1273,7 @@ console.log('\n[Market candle store]');
   await wait(300);
   check('Indicators opens a dialog with focus inside', await evaluate(`const s = document.querySelector('[data-market-sheet]');
     return !!s && s.getAttribute('role') === 'dialog' && s.contains(document.activeElement);`));
-  check('grouped by category', (await inSheet(`return [...s.querySelectorAll('h3')].map(h => h.textContent).join(',');`)) === 'Trend,Momentum,Volatility,Volume');
+  check('grouped by category', (await inSheet(`return [...s.querySelectorAll('h3')].map(h => h.textContent).join(',');`)) === 'Presets,Trend,Momentum,Volatility,Volume');
   const steps = [
     ['SMA 50', () => chip('sma', '50'), { overlays: 1, panes: 1 }],
     ['EMA 21', () => chip('ema', '21'), { overlays: 2, panes: 1 }],
@@ -1390,7 +1431,32 @@ console.log('\n[Market candle store]');
     });`);
   check('50D, 200D and 50W MAs draw on hourly candles with values from daily history', fixedCheck?.ok && fixedCheck.interval === '1h'
     && fixedCheck.hash === '#market?range=1m&interval=1h&scale=log&ma50d=1&ma200d=1&ma50w=1&vol=1', JSON.stringify(fixedCheck));
+  // Presets replace the whole set but keep each indicator's settings (RSI 9, chosen above); crosses are passive markers, dated by the summary.
+  const preset = id => evaluate(`document.querySelector('[data-open-indicators]').click(); return 1;`).then(() => wait(300))
+    .then(() => inSheet(`s.querySelector('[data-preset="${id}"]').click(); return 1;`)).then(() => wait(300))
+    .then(() => inSheet(`return [...s.querySelectorAll('[data-preset]')].filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.dataset.preset).join();`))
+    .then(async on => { await press('Escape', 'Escape'); await wait(300); return { on, hash: await evaluate(`return location.hash;`) }; });
+  const trend = await preset('trend');
+  check('the Trend preset replaces the indicators with 50D, 200D and RSI', trend.on === 'trend' && trend.hash === '#market?range=1m&interval=1h&scale=log&rsi=9&ma50d=1&ma200d=1&vol=1', JSON.stringify(trend));
+  const long = await preset('long');
+  check('the Long-term preset leaves only 50W and 200W', long.on === 'long' && long.hash === '#market?range=1m&interval=1h&scale=log&ma50w=1&ma200w=1&vol=1', JSON.stringify(long));
+  const none = await preset('none');
+  check('the None preset turns every indicator off', none.on === 'none' && none.hash === '#market?range=1m&interval=1h&scale=log&vol=1', JSON.stringify(none));
+  await evaluate(`location.hash = '#market?range=1y&interval=1d'; return 1;`);
+  await ready(`c.dataset.range === '1Y' && c.dataset.interval === '1d'`); await wait(400);
+  const crossState = () => evaluate(`const c = document.querySelector('.mkt-chart'), now = Date.now() / 1000;
+    return MarketCandleStore.open().then(s => s.getCandles({ provider: 'coinbase', symbol: 'BTC-USD', interval: '1d' })).then(cs => {
+      const xs = Indicators.maCrosses(cs.filter(x => x.t + 86400 <= now), 50, 200, '1d'), last = xs[xs.length - 1];
+      const d = document.querySelector('[data-summary="cross50d200d"]');
+      return { markers: +(c.dataset.markers || 0), n: xs.length, inRange: xs.filter(x => x.t > now - 360 * 86400).length, last, shown: d && d.dataset.value, text: d && d.textContent };
+    });`);
+  const crossBefore = await crossState();
+  await evaluate(`location.hash = '#market?range=1y&interval=1d&crosses=1'; return 1;`); await wait(600);
+  const crossAfter = await crossState();
+  check('crosses=1 marks each 50D/200D cross on the chart', crossAfter.n > 0 && crossAfter.inRange === crossAfter.n && crossAfter.markers - crossBefore.markers === crossAfter.n, JSON.stringify([crossBefore, crossAfter]));
+  check('the summary names the latest cross and its day', +crossAfter.shown === crossAfter.last?.t && crossAfter.text.startsWith(crossAfter.last.kind === 'golden' ? 'Golden cross' : 'Death cross'), JSON.stringify(crossAfter));
   await evaluate(`location.hash = '#market?range=1m&sma=20'; return 1;`);
+  await ready(`c.dataset.range === '1M'`);
   await waitFor(`return +(document.querySelector('.mkt-chart').dataset.overlays || 0) === 1;`, 4000);
 
   // Narrow screen: two indicator panes; a third is refused with a reason.

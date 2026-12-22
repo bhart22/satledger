@@ -122,6 +122,27 @@ The Dashboard's moving-average chart is separate and untouched. Its 50-week and 
 lines are 350-day and 1,400-day averages of daily closes, so they are close to these but not
 identical.
 
+### Golden and death crosses (`Indicators.maCrosses`)
+
+A cross is where the 50 average moves from one side of the 200 to the other: **golden** upwards,
+**death** downwards. Two pairs are followed, 50D/200D and 50W/200W, from the same daily history.
+
+- Judged on completed daily (weekly) closes only, so a cross never appears and then vanishes. It
+  is dated on the day whose close confirmed it (the Sunday, for weeks).
+- Exactly equal averages are on neither side: the previous side stands until one is strictly
+  above. The first side found is not a cross, and a gap in the history restarts the comparison.
+
+The **Golden and death crosses** switch (URL `crosses=1`, in the indicator group) draws them as
+labelled arrows, weekly ones marked W, on the candle holding the end of the confirming day. They
+are not clickable and never take a click meant for a transaction marker. The summary always shows
+the latest cross of each pair and its date, so the information does not depend on the chart.
+
+### Presets
+
+**Long-term** (50W, 200W), **Trend** (50D, 200D, RSI) and **None** replace which indicators are on;
+each indicator keeps its own periods and settings. A preset is not stored: the button reads as
+pressed whenever the indicators on match it exactly.
+
 ## 5. EMA — exponential moving average
 
 Defaults: period 21. Offered presets 12, 21, 50, 200. Overlay.

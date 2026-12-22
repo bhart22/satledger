@@ -68,8 +68,8 @@ Findings from the full-project review on 2026-10-18. `[x]` done, `[~]` partly do
   confirmed to fail against the pre-fix `app.html`.
   - Behaviour change: on first sign-in from a device that already has unsynced local data, while
     Drive also has data, the Sync Conflict dialog now appears instead of silently picking by clock.
-  - Not covered by automated tests: Drive error handling (#2), launch/sign-in ordering (#4) and
-    Disconnect. These need a mocked Drive or a manual two-device check.
+  - Not covered by automated tests at the time: Drive error handling (#2), launch/sign-in ordering
+    (#4) and Disconnect. Covered since 6.2 by `npm run test:drive`, against a fake Drive.
 - **2026-10-19**: `d3cd16c` pushed (the items above). Second batch: stale confirm dialogs and
   index-matched wallet edits (now live refs + match by id), view-only settings kept per device
   (`DEVICE_VIEW_SETTING_KEYS`: chartRange, chartRangeCustom, hideValues, dashboardWalletFilter),

@@ -590,5 +590,39 @@ const CASES = [
   ok(g[150] !== null && near(g[150], I.timeframeSma(daily, daily, 50, '1d')[150]), 'and resume after 49 unbroken days');
 }
 
+// ── maCrosses ────────────────────────────────────────────────────────────────
+{
+  const t0 = utc(2024, 1, 1); // a Monday
+  const days = closes => closes.map((c, i) => ({ t: t0 + i * D, o: c, h: c, l: c, c }));
+  // Period 2 against 3: averages (closes 10 10 10 13 13 7 7) hand-checked below.
+  const series = days([10, 10, 10, 13, 13, 7, 7]);
+  // day: SMA2 / SMA3 → 2: 10/10 equal · 3: 11.5/11 above (no side before it) · 4: 13/12 · 5: 10/11 below → death
+  eq(I.maCrosses(series, 2, 3, '1d'), [{ t: t0 + 5 * D, kind: 'death' }], 'hand-computed death cross; the first side taken is not a cross');
+  // falls, then rises: below, then above.
+  eq(I.maCrosses(days([13, 12, 11, 10, 14, 15]), 2, 3, '1d'), [{ t: t0 + 4 * D, kind: 'golden' }], 'hand-computed golden cross');
+  // Touching without crossing: above, equal, above.
+  eq(I.maCrosses(days([10, 11, 12, 12, 12, 13, 14]), 2, 3, '1d'), [], 'equal averages followed by the same side are not a cross');
+  // Oracle on random data: crosses are exactly the sign changes of the two ordinary SMAs.
+  const daily = deepFreeze(randomCandles(900, 31, t0));
+  const sma = (cs, n, iv) => I.calculateSegmented('sma', cs, { period: n }, iv).sma;
+  const oracle = (cs, a, b, iv, tOf) => {
+    const f = sma(cs, a, iv), s = sma(cs, b, iv), out = [];
+    for (let i = 1; i < cs.length; i++) if (f[i - 1] != null && s[i - 1] != null && (f[i] > s[i]) !== (f[i - 1] > s[i - 1])) out.push({ t: tOf(cs[i]), kind: f[i] > s[i] ? 'golden' : 'death' });
+    return out;
+  };
+  const d = I.maCrosses(daily, 10, 40, '1d');
+  ok(d.length >= 2, 'the random series has crosses to compare');
+  eq(d, oracle(daily, 10, 40, '1d', c => c.t), 'daily: sign changes of SMA 10 and SMA 40');
+  const weekly = C.aggregate(daily, '1w', '1d').filter(w => w.t + 7 * D <= t0 + 900 * D);
+  const w = I.maCrosses(daily, 3, 8, '1w');
+  ok(w.length >= 2, 'and weekly crosses');
+  eq(w, oracle(weekly, 3, 8, '1w', c => c.t + 6 * D), 'weekly: sign changes of weekly SMAs, dated on the Sunday');
+  eq(I.maCrosses(daily.slice(0, 500), 10, 40, '1d'), d.filter(x => x.t < t0 + 500 * D), 'later history does not change earlier crosses');
+  const gap = daily.filter(c => c.t !== t0 + 5 * D);
+  eq(I.maCrosses(gap, 2, 3, '1d').every(x => x.t < t0 + 5 * D || x.t > t0 + 8 * D), true, 'no cross is inferred across a missing day');
+  eq([I.maCrosses(null), I.maCrosses([])], [[], []], 'no history → none');
+  throws(() => I.maCrosses(daily, 50, 200, '1h'), 'unknown timeframe throws');
+}
+
 console.log(`market-indicators: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

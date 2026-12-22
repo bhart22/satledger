@@ -30,7 +30,8 @@ const exported = ['normalizeDate','isRealDate','numOr','newTxId','ensureTxIds','
   'sellFromCostPool','parseCoinLedgerRows','nextCommitStamp','txEffectOnWallet',
   'txWalletDeltas','txPortfolioDelta','applyTxToCostPool','rewardPriceFor',
   'compareTx','txInstant','migrateTxTimestamps','nextSequenceAt','localPartsToUtcIso','txToLocalParts','fmtTxDate','fmtUtcStamp',
-  'backfillRewardUsd','migrateRewardCategory','rewardUsdFromPrice','withStatedRewardValue','dailyClose','hasUsdValue','REWARD_CATEGORIES'];
+  'backfillRewardUsd','migrateRewardCategory','rewardUsdFromPrice','withStatedRewardValue','dailyClose','hasUsdValue','REWARD_CATEGORIES',
+  'parseReportedSats','reportedBalanceOf','reconcileWallet','rewardIncomeByYear'];
 const fn = new Function(`${src}\nreturn {${exported.join(',')}};`);
 const H = fn();
 
@@ -510,6 +511,48 @@ ok(/^\d{4}-\d{2}-\d{2}$/.test(H.todayLocal()), 'todayLocal shape');
     reward('c','2025-01-01','1',{ rewardCategory:'bogus' }), { id:'d', date:'2025-01-01', type:'Buy', amount:'1' }]);
   eq(cat.map(t => t.rewardCategory), ['cash_back','interest','cash_back', undefined], 'existing rewards default to cash_back; a chosen category is kept; non-rewards get none');
   ok(H.migrateRewardCategory(cat) === cat, 'category migration is idempotent');
+}
+
+// ── reported balances ────────────────────────────────────────────────────────
+{
+  const P = H.parseReportedSats;
+  eq(['0.12345678', '1', '.5', '1.', '0', ' 0.00001806 '].map(s => P(s)), [12345678, 100000000, 50000000, 100000000, 0, 1806], 'BTC text → exact sats');
+  eq(['', '.', '-1', '1e3', '0,5', '1,000', '0.123456789', '22000000', 'abc', null].map(s => P(s)), Array(10).fill(null), 'BTC text that is not an amount → null');
+  eq(['1806', '1,234,567', '0'].map(s => P(s, 'sats')), [1806, 1234567, 0], 'sats text');
+  eq(['1.5', '12,34', '-1', '', '2200000000000000'].map(s => P(s, 'sats')), Array(5).fill(null), 'sats text that is not a whole amount → null');
+
+  const at = '2026-03-10T15:00:00.000Z', noon = d => d + 'T12:00:00.000Z';
+  const t = (o) => ({ wallet: 'K', wallet2: '', fee: '', ...o });
+  const wallet = (sats, when = at) => ({ name: 'K', reportedBalance: { sats, at: when } });
+  const txs = [
+    t({ type: 'Buy', amount: '0.1', datetimeUtc: noon('2026-01-01') }),
+    t({ type: 'Buy', amount: '0.2', datetimeUtc: noon('2026-01-02') }),
+    t({ type: 'Transfer', amount: '0.05', fee: '0.00001806', wallet2: 'L', datetimeUtc: '2026-02-01T08:30:00.000Z' }),
+    t({ type: 'Buy', amount: '1', datetimeUtc: '2026-03-10T15:00:00.001Z' }),
+  ];
+  eq(H.reconcileWallet(txs, wallet(25000000)), { reportedSats: 25000000, trackedSats: 24998194, diffSats: -1806, atMs: Date.parse(at) }, 'difference in exact sats; a later purchase is not compared');
+  eq(H.reconcileWallet(txs, wallet(24998194)).diffSats, 0, 'a match is exactly zero, with no float residue');
+  eq(H.reconcileWallet(txs, { name: 'L', reportedBalance: { sats: 5000000, at } }).diffSats, 0, 'the receiving end of a transfer');
+  const dateOnly = d => H.reconcileWallet([t({ type: 'Buy', amount: '0.1', datetimeUtc: noon(d) })], wallet(0, '2026-03-10T09:00:00.000Z')).trackedSats;
+  eq([dateOnly('2026-03-10'), dateOnly('2026-03-11')], [10000000, 0], 'a date-only row counts on its own day, not before');
+  for (const bad of [undefined, null, 5, {}, { sats: -1, at }, { sats: 1.5, at }, { sats: '5', at }, { sats: 5 }, { sats: 5, at: 'x' }])
+    eq(H.reconcileWallet(txs, { name: 'K', reportedBalance: bad }), null, `invalid reported balance ${JSON.stringify(bad)} is ignored`);
+}
+
+// ── reward income by year ────────────────────────────────────────────────────
+{
+  const r = (date, amount, usd, o = {}) => ({ type: 'Reward', date, amount, usdValueAtReceipt: usd, rewardCategory: 'cash_back', ...o });
+  const rows = H.rewardIncomeByYear([
+    r('2025-12-31', '0.001', '100.10'), r('2025-01-01', '0.002', '0.20', { rewardCategory: 'interest', usdValueSource: 'estimated_backfill' }),
+    r('2026-01-01', '0.1', '5'), r('2025-06-01', '0.003', ''), r('2025-06-02', '9', '999', { excludeStats: true }),
+    r('2025-07-01', '0.001', '0', { rewardCategory: 'bogus' }), r('garbage', '1', '1'),
+    { type: 'Buy', date: '2025-01-01', amount: '1', usdValueAtReceipt: '7' },
+  ]);
+  eq(rows, [
+    { year: '2026', count: 1, sats: 10000000, cents: 500, missing: 0, estimated: 0, excluded: 0, byCategory: { cash_back: 500 } },
+    { year: '2025', count: 4, sats: 700000, cents: 10030, missing: 1, estimated: 1, excluded: 1, byCategory: { cash_back: 10010, interest: 20 } },
+  ], 'totals per UTC year, newest first; missing, estimated and excluded rewards counted apart');
+  eq(H.rewardIncomeByYear([]), [], 'no rewards → no years');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
