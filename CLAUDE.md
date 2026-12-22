@@ -51,6 +51,7 @@ npm run build          # app.dev.html → app.html + version.json
 npm run check          # parse the JSX block; a syntax error there = blank page
 npm test               # check + build:check + pure-function tests (seconds, no browser)
 npm run test:browser   # headless Chrome end-to-end smoke test (tests app.html by default)
+npm run test:drive     # Google Drive sync against a fake Drive (launch, conflicts, errors, pushes)
 npm run test:sw        # service worker behind Cloudflare-style /app.html → /app redirects
 npm run test:all
 ```
@@ -67,6 +68,8 @@ npm run test:all
   `SATLEDGER_PAGE=app.dev.html npm run test:browser` (PowerShell: `$env:SATLEDGER_PAGE='app.dev.html'`).
 - Browser tests drive Chrome/Edge over the DevTools protocol (`tools/test/lib/harness.mjs`), and
   skip with exit 0 if none is found — set `CHROME_PATH`. A skip is not a pass.
+- `.github/workflows/test.yml` runs all four suites on every push and pull request. It does not
+  gate the deploy: a push to `main` goes live whether or not they pass.
 - `npm run images` / `npm run qr` regenerate logo variants and Tip Jar QR PNGs.
 - `node tools/backfill-reward-usd.mjs` — offline reward-USD backfill on a backup file (dry run by
   default, never modifies its input).
@@ -84,7 +87,7 @@ npm run test:all
      before `─── SVG Icons`, the Market sections, each adding only the top-level names listed
      here: `Candles` (candle model, validation, aggregation, ranges/intervals,
      paging), `MarketData` (Coinbase provider, memory store, the caching/paging/backfill service),
-     `Indicators` (SMA, EMA, RSI, MACD, Bollinger, ATR, volatility, returns, highs, `ATH_SEED`),
+     `Indicators` (SMA, EMA, moving-average crosses, RSI, MACD, Bollinger, ATR, volatility, returns, highs, `ATH_SEED`),
      the Market preference/URL helpers (`normalizeMarketPrefs`, `parseMarketHash`,
      `formatMarketHash`) and `PersonalMarket` (transactions → chart rows, balance history,
      Average Acquisition Price, context at a transaction, acquisition buckets).
@@ -123,6 +126,8 @@ of the logic. Therefore:
 - **Lot identification records** (`docs/lot-records.md`): `wallet.lotMethodHistory` and
   `tx.lotRecords` are append-only history. Never rewrite or delete entries; a change appends.
   The `'move'` disposal kind from `buildLots` is an internal transfer, never a disposal.
+- **Reported balances** (`wallet.reportedBalance = { sats, at }`, `reconcileWallet`) are a check on
+  the records, compared as of `at`. No balance, stat, lot or export may read them.
 - **Charts use all transactions and wallets**, not the active-wallet filter.
 - **Versions**: `APP_VERSION` (UI) must match the footer in `index.html`.
   `BACKUP_SCHEMA_VERSION` and `VAULT_SCHEMA_VERSION` are data contracts — bump only for a real
@@ -142,7 +147,8 @@ may reach IndexedDB, a request, the URL or a new storage key — the browser tes
 `btc-presync-backup`). Writes go through `safeSetItem` (quota-aware). The Drive token is in
 `sessionStorage` and honours Google's ~1h `expires_in`, so it is always absent on a fresh launch.
 
-Sync has a history of silent data loss; keep these invariants when touching it:
+Sync has a history of silent data loss; keep these invariants when touching it, and run
+`npm run test:drive`, which covers them:
 
 - Launch attempts a silent token grant and **pulls before anything can push**.
 - `queueDrivePush` sets `btc-pending-push` **before** the signed-in check, so offline edits are
