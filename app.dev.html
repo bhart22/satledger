@@ -9230,7 +9230,10 @@ function App() {
     update();
     row.addEventListener('scroll', update, { passive: true });
     window.addEventListener('resize', update);
-    return () => { row.removeEventListener('scroll', update); window.removeEventListener('resize', update); };
+    // The labels widen when the web font arrives, which is neither a scroll nor a resize.
+    const ro = window.ResizeObserver ? new ResizeObserver(update) : null;
+    if(ro) for(const item of row.children) ro.observe(item);
+    return () => { row.removeEventListener('scroll', update); window.removeEventListener('resize', update); ro?.disconnect(); };
   }, [isMobileViewport, settings.showVault]);
   useEffect(() => {
     const row = bottomNavRowRef.current;

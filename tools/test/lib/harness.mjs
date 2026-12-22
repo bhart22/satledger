@@ -61,6 +61,9 @@ export async function launch({ page = 'app.html', port = 8790, debugPort = 9290,
   const chrome = spawn(chromePath, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`,
+    // Fixed, or it varies by machine: a small default window counts as a phone held sideways,
+    // where the Market chart expands by itself.
+    '--window-size=1350,1080',
     `http://localhost:${port}/${page}`,
   ], { stdio: 'ignore' });
 

@@ -1240,6 +1240,10 @@ console.log('\n[Market candle store]');
   check('bottom nav: Market is second', bar?.labels?.[1] === 'Market', JSON.stringify(bar));
   // With Wallets and Export moved into Settings the bar may fit outright; the fade must then stay off.
   check('bottom nav shows the trailing fade exactly when it overflows', bar?.more === (bar?.overflow ? '1' : '0'), JSON.stringify(bar));
+  // Labels that widen after the bar is drawn, as when the web font arrives late on a slow line.
+  const widen = px => evaluate(`document.querySelectorAll('.mobile-bottom-nav-item').forEach(b => b.style.minWidth = '${px}'); return 1;`).then(() => wait(200))
+    .then(() => evaluate(`return document.querySelector('.mobile-bottom-nav').dataset.more;`));
+  check('…and keeps up when the labels change width later', (await widen('110px')) === '1' && (await widen('')) === (bar?.overflow ? '1' : '0'));
   await evaluate(`const items = document.querySelectorAll('.mobile-bottom-nav-item'); items[items.length - 1].click(); return 1;`);
   await wait(900);
   const inView = await evaluate(`const row = document.querySelector('.mobile-bottom-nav-row'), items = row.querySelectorAll('.mobile-bottom-nav-item');
