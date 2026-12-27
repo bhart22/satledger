@@ -576,11 +576,11 @@ ok(/^\d{4}-\d{2}-\d{2}$/.test(H.todayLocal()), 'todayLocal shape');
 // ── encrypted Drive sync ────────────────────────────────────────────────────
 {
   const code = async p => { try { await p; return 'ok'; } catch (e) { return e.code || e.message; } };
-  const payload = { transactions: [{ id: 't1', amount: '0.1' }], wallets: [], settings: {}, vault: null, lastModified: '2026-12-27T00:00:00.000Z' };
+  const payload = { transactions: [{ id: 'tx-secret-1', amount: '0.1' }], wallets: [], settings: {}, vault: null, lastModified: '2026-12-27T00:00:00.000Z' };
   const key = await H.makeSyncKey('correct horse battery', { iterations: 1000 });
   eq(!!H.normalizeSyncKey(key), true, 'a new key is a valid key record');
   const env = await H.encryptSyncPayload(payload, key);
-  ok(H.isSyncEnvelope(env) && !JSON.stringify(env).includes('t1') && !JSON.stringify(env).includes('lastModified'), 'the envelope carries no plaintext, not even the stamp');
+  ok(H.isSyncEnvelope(env) && !JSON.stringify(env).includes('tx-secret') && !JSON.stringify(env).includes('lastModified'), 'the envelope carries no plaintext, not even the stamp');
   eq(await H.decryptSyncPayload(env, key), payload, 'round trip');
   const again = await H.makeSyncKey('correct horse battery', H.syncKdfOf(env));
   eq(again.key, key.key, 'the same passphrase on another device derives the same key from the envelope');

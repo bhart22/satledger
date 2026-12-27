@@ -2436,41 +2436,58 @@ const rewardIncomeByYear = transactions => {
 // columns add up too. Dates are the UTC day, the same day the CoinLedger export and the
 // tax-year buckets use.
 //
+// Network fees paid in BTC (a transfer's or consolidation's fee) are disposals too: the coins
+// are spent. With includeFees (the default, and what CoinLedger does) each fee is a row with
+// proceeds at that UTC day's close. Sends to an outside address (a Transfer with no
+// destination wallet) may be spending, a gift or a transfer to a wallet you don't track, so
+// they become rows only with includeSends, valued the same way. A day with no price leaves
+// proceeds at $0 and flags the row.
+//
 // Not rows, but counted for the summary: sales excluded from stats (no proceeds on record),
-// network fees paid in BTC and transfers out with no destination (the app does not treat them
-// as sales), and internal moves (never a disposal). A sale that took more sats than the wallet
+// Sells with no wallet (the lot engine can't place them), whichever of fees and sends were
+// left out, and internal moves (never a disposal). A sale that took more sats than the wallet
 // had tracked lots for gets a row with an unknown acquisition date and no basis, so its
-// proceeds are not lost; rows with no basis or an estimated basis are flagged.
+// proceeds are not lost; rows with no basis or an estimated basis are flagged. `years` lists
+// every UTC year with a Sell, a BTC fee or a send, whether or not it produced rows.
 const F8949_COLUMNS = ['(a) Description of property','(b) Date acquired','(c) Date sold or disposed of','(d) Proceeds (sales price)','(e) Cost or other basis',
   '(f) Code(s)','(g) Amount of adjustment','(h) Gain or (loss)','Term','Wallet','Sats','Lot type','Notes','Sale ID'];
-const form8949Report = (transactions, { prices = {}, methodFor = () => DEFAULT_LOT_METHOD, year = null } = {}) => {
+const form8949Report = (transactions, { prices = {}, methodFor = () => DEFAULT_LOT_METHOD, year = null, includeFees = true, includeSends = false } = {}) => {
   const list = transactions || [];
   const byId = new Map(list.map(t => [t && t.id, t]));
   const { disposals, warnings } = buildLots(list, { prices, methodFor });
   const yearOf = ms => new Date(ms).toISOString().slice(0, 4);
   const day = ms => { const s = new Date(ms).toISOString(); return `${s.slice(5, 7)}/${s.slice(8, 10)}/${s.slice(0, 4)}`; };
   const inYear = ms => !year || yearOf(ms) === String(year);
-  const notes = { excludedSales: 0, feeDisposals: 0, sentOut: 0, noBasisRows: 0, estimatedRows: 0, shortfallRows: 0 };
+  const notes = { excludedSales: 0, unplacedSales: 0, feeDisposals: 0, sentOut: 0, feeRows: 0, sendRows: 0, noPriceRows: 0, noBasisRows: 0, estimatedRows: 0, shortfallRows: 0 };
   const years = new Set();
-  const excludedSeen = new Set();
-  // Group sell slices by sale, merging slices of the same lot (a lot is origin + acquired time)
+  const excludedSeen = new Set(), feeSeen = new Set(), sendSeen = new Set();
+  for(const tx of list) {
+    if(!tx || tx.type !== 'Sell' || tx.wallet) continue;
+    const at = txInstant(tx);
+    if(!Number.isFinite(at)) continue;
+    years.add(yearOf(at));
+    if(inYear(at)) notes.unplacedSales++;
+  }
+  // Group slices by disposal (a sale, a fee, a send), merging slices of the same lot (a lot is
+  // origin + acquired time)
   const sales = new Map();
   for(const d of disposals) {
-    if(d.kind === 'sell') {
-      years.add(yearOf(d.atMs));
-      if(!inYear(d.atMs)) continue;
-      if(d.proceedsUsd === null) { excludedSeen.add(d.txId); continue; }
-      if(!sales.has(d.txId)) sales.set(d.txId, { txId: d.txId, wallet: d.wallet, atMs: d.atMs, lots: new Map() });
-      const lots = sales.get(d.txId).lots;
-      const key = `${d.originTxId ?? ''}|${d.acquiredAt}`;
-      const e = lots.get(key);
-      if(e) { e.sats += d.sats; e.basisUsd += d.basisUsd; e.estimated = e.estimated || d.estimated; e.noBasis = e.noBasis || d.noBasis; continue; }
-      lots.set(key, { sats: d.sats, basisUsd: d.basisUsd, acquiredAt: d.acquiredAt, longTerm: d.longTerm, estimated: d.estimated, noBasis: d.noBasis, lotType: d.lotType || '' });
-    } else if(inYear(d.atMs)) {
-      if(d.kind === 'fee') notes.feeDisposals++;
-      else if(d.kind === 'out') notes.sentOut++;
-    }
+    if(d.kind !== 'sell' && d.kind !== 'fee' && d.kind !== 'out') continue;
+    years.add(yearOf(d.atMs));
+    if(!inYear(d.atMs)) continue;
+    if(d.kind === 'sell' && d.proceedsUsd === null) { excludedSeen.add(d.txId); continue; }
+    if(d.kind === 'fee') { feeSeen.add(d.txId); if(!includeFees) continue; }
+    if(d.kind === 'out') { sendSeen.add(d.txId); if(!includeSends) continue; }
+    const id = `${d.txId}|${d.kind}`;
+    if(!sales.has(id)) sales.set(id, { txId: d.txId, kind: d.kind, wallet: d.wallet, atMs: d.atMs, lots: new Map() });
+    const lots = sales.get(id).lots;
+    const key = `${d.originTxId ?? ''}|${d.acquiredAt}`;
+    const e = lots.get(key);
+    if(e) { e.sats += d.sats; e.basisUsd += d.basisUsd; e.estimated = e.estimated || d.estimated; e.noBasis = e.noBasis || d.noBasis; continue; }
+    lots.set(key, { sats: d.sats, basisUsd: d.basisUsd, acquiredAt: d.acquiredAt, longTerm: d.longTerm, estimated: d.estimated, noBasis: d.noBasis, lotType: d.lotType || '' });
   }
+  if(!includeFees) notes.feeDisposals = feeSeen.size;
+  if(!includeSends) notes.sentOut = sendSeen.size;
   // Sales whose every sat was a shortfall produce no slices; pick them up from the warnings
   for(const w of warnings) {
     const tx = byId.get(w.txId);
@@ -2479,8 +2496,9 @@ const form8949Report = (transactions, { prices = {}, methodFor = () => DEFAULT_L
     years.add(yearOf(at));
     if(!inYear(at)) continue;
     if(tx.excludeStats) { excludedSeen.add(tx.id); continue; }
-    if(!sales.has(tx.id)) sales.set(tx.id, { txId: tx.id, wallet: tx.wallet, atMs: at, lots: new Map() });
-    const lots = sales.get(tx.id).lots;
+    const id = `${tx.id}|sell`;
+    if(!sales.has(id)) sales.set(id, { txId: tx.id, kind: 'sell', wallet: tx.wallet, atMs: at, lots: new Map() });
+    const lots = sales.get(id).lots;
     const e = lots.get('shortfall');
     if(e) e.sats += w.shortfallSats;
     else lots.set('shortfall', { sats: w.shortfallSats, basisUsd: 0, acquiredAt: null, longTerm: false, estimated: false, noBasis: true, shortfall: true, lotType: '' });
@@ -2491,7 +2509,13 @@ const form8949Report = (transactions, { prices = {}, methodFor = () => DEFAULT_L
   for(const sale of sales.values()) {
     const tx = byId.get(sale.txId) || {};
     const totalSats = [...sale.lots.values()].reduce((n, l) => n + l.sats, 0);
-    const netCents = Math.round((numOr(tx.totalUsd, numOr(tx.amount) * numOr(tx.price)) - numOr(tx.fee)) * 100);
+    // A fee or a send has no sale price: it is valued at that UTC day's close
+    const close = sale.kind === 'sell' ? 0 : dailyClose(prices, dayKeyUTC(sale.atMs));
+    const netCents = sale.kind === 'sell'
+      ? Math.round((numOr(tx.totalUsd, numOr(tx.amount) * numOr(tx.price)) - numOr(tx.fee)) * 100)
+      : Math.round(totalSats * close / 1e6);
+    if(sale.kind === 'fee') notes.feeRows += sale.lots.size;
+    if(sale.kind === 'out') notes.sendRows += sale.lots.size;
     // Largest-remainder split of the sale's proceeds by sats
     const parts = [...sale.lots.values()].map((l, i) => {
       const exact = totalSats > 0 ? netCents * l.sats / totalSats : 0;
@@ -2502,14 +2526,17 @@ const form8949Report = (transactions, { prices = {}, methodFor = () => DEFAULT_L
     for(const { l, cents } of parts) {
       const basisCents = l.noBasis ? 0 : Math.round(l.basisUsd * 100);
       const flags = [];
+      if(sale.kind === 'fee') flags.push('Network fee paid in BTC, valued at that day\'s close');
+      if(sale.kind === 'out') flags.push('Sent to an outside address, valued at that day\'s close');
+      if(sale.kind !== 'sell' && !close) { flags.push('No BTC price for that day: proceeds left at $0'); notes.noPriceRows++; }
       if(l.shortfall) { flags.push('More sold than the wallet\'s recorded lots: acquisition date and basis unknown'); notes.shortfallRows++; }
       else if(l.noBasis) { flags.push('No cost basis on record'); notes.noBasisRows++; }
       if(l.estimated && !l.noBasis) { flags.push('Estimated basis (reward valued at that day\'s close)'); notes.estimatedRows++; }
       rows.push({
-        saleTxId: sale.txId, wallet: sale.wallet, soldAt: sale.atMs, acquiredAt: l.acquiredAt,
+        saleTxId: sale.txId, kind: sale.kind, wallet: sale.wallet, soldAt: sale.atMs, acquiredAt: l.acquiredAt,
         sats: l.sats, proceedsCents: cents, basisCents, gainCents: cents - basisCents,
         longTerm: !!l.longTerm, lotType: l.lotType, noBasis: !!l.noBasis, estimated: !!l.estimated && !l.noBasis, shortfall: !!l.shortfall,
-        description: `${(l.sats / 1e8).toFixed(8)} BTC`,
+        description: `${(l.sats / 1e8).toFixed(8)} BTC${sale.kind === 'fee' ? ' (network fee)' : sale.kind === 'out' ? ' (sent)' : ''}`,
         dateAcquired: l.acquiredAt === null ? 'UNKNOWN' : day(l.acquiredAt), dateSold: day(sale.atMs),
         notes: flags.join('; '),
       });
@@ -10432,11 +10459,12 @@ function App() {
 
   const rewardYears = useMemo(() => rewardIncomeByYear(transactions), [transactions]);
   // Form 8949-style report per tax year, from the per-wallet lots. Only built on the Export tab.
+  const [gainsOpts, setGainsOpts] = useState({ includeFees: true, includeSends: false });
   const gainsYears = useMemo(() => {
     if(tab !== 'export') return [];
-    const opts = { prices: historicalPrices, methodFor: w => lotMethodFor(wallets, w) };
+    const opts = { prices: historicalPrices, methodFor: w => lotMethodFor(wallets, w), ...gainsOpts };
     return form8949Report(transactions, opts).years.map(year => ({ year, ...form8949Report(transactions, { ...opts, year }) }));
-  }, [tab, transactions, wallets, historicalPrices]);
+  }, [tab, transactions, wallets, historicalPrices, gainsOpts]);
 
   // ─── Lot record self-audit: saved records vs. a fresh replay (read-only) ─────
   const lotAudit = useMemo(() => lotRecordAudit(transactions, { prices: historicalPrices, methodFor: w => lotMethodFor(wallets, w) }),
@@ -10940,7 +10968,7 @@ function App() {
     });
   };
   const exportForm8949 = (year) => {
-    const report = form8949Report(transactionsRef.current, { prices: historicalPrices, methodFor: w => lotMethodFor(wallets, w), year });
+    const report = form8949Report(transactionsRef.current, { prices: historicalPrices, methodFor: w => lotMethodFor(wallets, w), year, ...gainsOpts });
     downloadBlob(new Blob([form8949Csv(report, { year, generatedAtMs: Date.now() })], { type:'text/csv' }), `form-8949-${year || 'all'}-${todayLocal()}.csv`);
     showToast(`Exported ${report.rows.length} sale row${report.rows.length === 1 ? '' : 's'}${year ? ' for ' + year : ''}`);
   };
@@ -12490,6 +12518,16 @@ function App() {
                 <p style={{fontSize:'.8125rem',color:'var(--text-secondary)',lineHeight:1.6,marginBottom:'.75rem'}}>
                   Every sale, broken into the lots it closed, using each wallet's lot method (the Harvest view's lots, not the Dashboard's average cost). Short-term rows go on Part I and long-term on Part II; for digital assets, pick box G, H or I (J, K or L) from your Form 1099-DA. Dates are UTC. Transfers between your wallets are never sales. A starting point for you or your tax preparer, not tax advice.
                 </p>
+                <div style={{display:'flex',flexDirection:'column',gap:'.375rem',marginBottom:'.75rem',fontSize:'.8125rem',color:'var(--text-secondary)'}}>
+                  <label style={{display:'flex',gap:'.5rem',alignItems:'flex-start'}}>
+                    <input type="checkbox" data-gains-fees checked={gainsOpts.includeFees} onChange={e=>setGainsOpts(o=>({...o, includeFees:e.target.checked}))} style={{marginTop:'.2rem'}} />
+                    <span>Count network fees paid in BTC as disposals, at that day's closing price (CoinLedger does)</span>
+                  </label>
+                  <label style={{display:'flex',gap:'.5rem',alignItems:'flex-start'}}>
+                    <input type="checkbox" data-gains-sends checked={gainsOpts.includeSends} onChange={e=>setGainsOpts(o=>({...o, includeSends:e.target.checked}))} style={{marginTop:'.2rem'}} />
+                    <span>Count sends to outside addresses (transfers with no destination wallet) as disposals: for spending or gifts, not for moves to a wallet you don't track here</span>
+                  </label>
+                </div>
                 {gainsYears.map(y => {
                   const n = y.notes;
                   const gain = c => <span style={{color: c < 0 ? 'var(--red)' : c > 0 ? 'var(--green)' : 'inherit'}}>{fmtUSD(c/100)}</span>;
@@ -12500,11 +12538,16 @@ function App() {
                       <div style={{fontSize:'.75rem',color:'var(--text-secondary)',marginTop:'.125rem',lineHeight:1.6}}>
                         <span className="mkt-private">Short-term: {gain(y.shortTerm.gainCents)} on {fmtUSD(y.shortTerm.proceedsCents/100)} proceeds ({y.shortTerm.count} row{y.shortTerm.count===1?'':'s'})</span>
                         <br/><span className="mkt-private">Long-term: {gain(y.longTerm.gainCents)} on {fmtUSD(y.longTerm.proceedsCents/100)} proceeds ({y.longTerm.count} row{y.longTerm.count===1?'':'s'})</span>
+                        {y.rows.length === 0 && <div>No disposals counted this year.</div>}
+                        {n.feeRows > 0 && <div>{n.feeRows} row{n.feeRows===1?' is a network fee':'s are network fees'} paid in BTC</div>}
+                        {n.sendRows > 0 && <div>{n.sendRows} row{n.sendRows===1?' is a send':'s are sends'} to an outside address</div>}
+                        {n.noPriceRows > 0 && <div style={{color:'#d97706'}}>⚠ {n.noPriceRows} fee or send row{n.noPriceRows===1?' has':'s have'} no BTC price for its day; proceeds left at $0</div>}
+                        {n.unplacedSales > 0 && <div style={{color:'#d97706'}}>⚠ {n.unplacedSales} sale{n.unplacedSales===1?' has':'s have'} no wallet, so {n.unplacedSales===1?'it':'they'} can't be matched to lots and {n.unplacedSales===1?'is':'are'} not included. Assign a wallet on the Transactions tab.</div>}
                         {n.shortfallRows > 0 && <div style={{color:'#d97706'}}>⚠ {n.shortfallRows} sale{n.shortfallRows===1?' took':'s took'} more than the wallet's recorded lots; that part has no basis or acquisition date. An earlier purchase or transfer is probably missing.</div>}
                         {n.noBasisRows > 0 && <div style={{color:'#d97706'}}>⚠ {n.noBasisRows} row{n.noBasisRows===1?' has':'s have'} no cost basis on record (coins received from outside, or excluded rows), reported at $0 basis</div>}
                         {n.estimatedRows > 0 && <div>{n.estimatedRows} row{n.estimatedRows===1?' uses':'s use'} an estimated reward basis</div>}
                         {n.excludedSales > 0 && <div>{n.excludedSales} sale{n.excludedSales===1?'':'s'} excluded from stats {n.excludedSales===1?'is':'are'} not included</div>}
-                        {(n.feeDisposals > 0 || n.sentOut > 0) && <div>Not included: {[n.feeDisposals > 0 && `${n.feeDisposals} network fee${n.feeDisposals===1?'':'s'} paid in BTC`, n.sentOut > 0 && `${n.sentOut} send${n.sentOut===1?'':'s'} to an outside address`].filter(Boolean).join(', ')}. Ask your tax preparer whether they count as disposals.</div>}
+                        {(n.feeDisposals > 0 || n.sentOut > 0) && <div>Not included: {[n.feeDisposals > 0 && `${n.feeDisposals} network fee${n.feeDisposals===1?'':'s'} paid in BTC`, n.sentOut > 0 && `${n.sentOut} send${n.sentOut===1?'':'s'} to an outside address`].filter(Boolean).join(', ')} (see the options above).</div>}
                       </div>
                     </div>
                     <button type="button" className="btn btn-secondary btn-sm" onClick={()=>exportForm8949(y.year)} style={{display:'inline-flex',alignItems:'center',gap:'.375rem'}}>{Icon.Download({width:12,height:12})} CSV</button>

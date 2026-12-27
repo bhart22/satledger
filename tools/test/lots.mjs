@@ -436,7 +436,7 @@ const lotsIn = (r, w) => r.lots.filter(l => l.wallet === w).sort((a, b) => a.ord
     buy('2025-03-01T12:00:00.000Z', 'A', '1', 50000),
     sell('2025-03-02T12:00:00.000Z', 'A', '0.1', 5000, { excludeStats: true }),
     xfer('2025-03-03T12:00:00.000Z', 'A', '', '0.1', '0.0001'),                              // send out + its fee
-  ], { methodFor: fifo });
+  ], { methodFor: fifo, includeFees: false });
   eq(mixed.rows.length, 3, 'inflow, reward and the shortfall each get a row');
   eq(mixed.rows.filter(x => x.noBasis).length, 2, 'the inflow and the shortfall have no basis');
   eq(mixed.rows.find(x => x.shortfall)?.dateAcquired, 'UNKNOWN', 'an oversold amount still reports its proceeds, acquisition unknown');
@@ -445,6 +445,30 @@ const lotsIn = (r, w) => r.lots.filter(l => l.wallet === w).sort((a, b) => a.ord
   eq([mixed.notes.excludedSales, mixed.notes.sentOut, mixed.notes.feeDisposals, mixed.notes.shortfallRows, mixed.notes.noBasisRows, mixed.notes.estimatedRows],
     [1, 1, 1, 1, 1, 1], 'excluded sales, sends and BTC fees are counted, not reported');
   eq(H.form8949Report(txs, { methodFor: fifo, year: 2024 }).rows, [], 'year filter by the sale\'s UTC date');
+
+  // Fees paid in BTC and sends: disposals valued at that day's close
+  const prices = { '2025-05-01': 100000 };
+  const feeTxs = [
+    buy('2024-01-01T12:00:00.000Z', 'A', '1', 40000),                     // $40k/BTC, long-term by May 2025
+    xfer('2025-05-01T12:00:00.000Z', 'A', 'B', '0.5', '0.0001'),          // internal move: only the fee is a disposal
+    xfer('2025-05-01T13:00:00.000Z', 'A', '', '0.1', '0'),                // send out
+    T('2025-06-01T12:00:00.000Z', { type: 'Consolidation', wallet: 'B', fee: '0.00002' }), // no price that day
+  ];
+  const withFees = H.form8949Report(feeTxs, { methodFor: fifo, prices });
+  eq(withFees.rows.map(r => [r.kind, r.sats, r.proceedsCents, r.basisCents]), [
+    ['fee', 10000, 1000, 400],
+    ['fee', 2000, 0, 80],
+  ], 'BTC fees are rows by default: proceeds at the day\'s close, basis from the lot; the internal move and the send are not');
+  eq([withFees.notes.feeRows, withFees.notes.noPriceRows, withFees.notes.sentOut], [2, 1, 1], 'a fee on a day with no price is flagged; the send is counted');
+  ok(/no BTC price/i.test(withFees.rows[1].notes) && /network fee/.test(withFees.rows[0].description), 'fee rows say what they are');
+  const withSends = H.form8949Report(feeTxs, { methodFor: fifo, prices, includeSends: true });
+  eq(withSends.rows.find(r => r.kind === 'out')?.proceedsCents, 1000000, 'with includeSends, a send is a row at the day\'s close');
+  const noFees = H.form8949Report(feeTxs, { methodFor: fifo, prices, includeFees: false });
+  eq([noFees.rows.length, noFees.notes.feeDisposals, noFees.years], [0, 2, ['2025']], 'without fees: no rows, but the fees are counted and the year still listed');
+
+  // A year whose only Sell has no wallet is still listed, and says why there are no rows
+  const unplaced = H.form8949Report([buy('2025-01-01T12:00:00.000Z', 'A', '1', 100), sell('2025-02-01T12:00:00.000Z', '', '1', 200)], { methodFor: fifo });
+  eq([unplaced.years, unplaced.rows.length, unplaced.notes.unplacedSales], [['2025'], 0, 1], 'a Sell with no wallet is counted, not silently dropped');
   eq(r.years, ['2025'], 'years with sales');
 
   const csv = H.form8949Csv(r, { year: 2025, generatedAtMs: Date.parse('2026-01-02T03:04:05Z') }).split('\r\n');
