@@ -29,6 +29,7 @@ export async function findChrome() {
 const MIME = {
   '.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript',
   '.json':'application/json', '.png':'image/png', '.css':'text/css', '.svg':'image/svg+xml',
+  '.woff2':'font/woff2',
 };
 
 // prettyUrls mimics Cloudflare Pages, which 308-redirects /page.html to /page and serves

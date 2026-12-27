@@ -2084,6 +2084,57 @@ console.log('\n[Market candle store]');
   await reload();
 }
 
+// ── backup reminder and storage status ───────────────────────────────────────
+console.log('\n[backup reminder]');
+{
+  const banner = () => evaluate(`return !!document.querySelector('[data-backup-reminder]');`);
+  await seed({ 'btc-tx-v2': [tx({})], 'btc-wallets': WALLETS });
+  await reload(); await wait(300);
+  check('with data, no sync and no backup, the Dashboard asks for one', await banner());
+  await evaluate(`[...document.querySelectorAll('[data-backup-reminder] button')].find(b => /Remind me later/.test(b.textContent)).click(); return 1;`);
+  await wait(150);
+  check('Remind me later hides it', !(await banner()));
+  await reload(); await wait(300);
+  check('…and it stays hidden after a reload', !(await banner()));
+  check('the snooze is about a week', await evaluate(`const d = (Date.parse(localStorage.getItem('btc-backup-snooze')) - Date.now()) / 86400000; return d > 6.9 && d <= 7;`));
+
+  await seed({ 'btc-tx-v2': [tx({})], 'btc-wallets': WALLETS });
+  await reload(); await wait(300);
+  await evaluate(`[...document.querySelectorAll('[data-backup-reminder] button')].find(b => /Download Backup/.test(b.textContent)).click(); return 1;`);
+  await wait(150);
+  check('downloading a backup records it and hides the reminder',
+    !(await banner()) && await evaluate(`return Math.abs(Date.parse(localStorage.getItem('btc-last-backup')) - Date.now()) < 60000;`));
+  await openSettingsTab('Export'); await wait(200);
+  check('Export shows the last backup from this device',
+    /today/.test(await evaluate(`return document.querySelector('[data-last-backup]')?.textContent || '';`)),
+    await evaluate(`return document.querySelector('[data-last-backup]')?.textContent || '';`));
+  check('Export shows whether storage is persistent',
+    /^(persistent|best-effort)$/.test(await evaluate(`return document.querySelector('[data-storage-status]')?.dataset.storageStatus || '';`)));
+  check('the backup bookkeeping is not part of the data that syncs',
+    await evaluate(`return !/btc-last-backup|btc-backup-snooze/.test(localStorage.getItem('btc-settings') || '');`));
+
+  // "Not while Drive sync is on" is covered by the backupReminder unit test: seeding
+  // btc-sync-enabled here would start a real Google sign-in attempt.
+  await seed({ 'btc-wallets': WALLETS });
+  await reload(); await wait(300);
+  check('no reminder with no transactions', !(await banner()));
+}
+
+// ── nothing loads from a CDN or Google Fonts ─────────────────────────────────
+console.log('\n[self-hosted assets]');
+{
+  const loaded = await evaluate(`return performance.getEntriesByType('resource').map(e => e.name);`);
+  // app.dev.html still fetches in-browser Babel from unpkg; the built page must fetch nothing.
+  const thirdParty = loaded.filter(u => /fonts\.googleapis|fonts\.gstatic/.test(u)
+    || (/unpkg\.com/.test(u) && !/@babel\/standalone/.test(u)));
+  check('no request to Google Fonts or unpkg for React', thirdParty.length === 0, JSON.stringify(thirdParty));
+  check('React is served from vendor/', loaded.some(u => /\/vendor\/react-dom-18\.3\.1\.production\.min\.js$/.test(u)));
+  check('the self-hosted UI font loads', await evaluate(`return document.fonts.load('600 16px Inter').then(f => f.length > 0);`));
+  check('primary buttons use dark text on orange (WCAG AA)', await evaluate(`
+    const b = document.createElement('button'); b.className = 'btn btn-primary'; document.body.appendChild(b);
+    const c = getComputedStyle(b).color; b.remove(); return c === 'rgb(19, 21, 26)';`));
+}
+
 // ── a new deploy is announced ────────────────────────────────────────────────
 // Built page only: app.dev.html has no build id and skips the check.
 if (!process.env.SATLEDGER_PAGE || process.env.SATLEDGER_PAGE === 'app.html') {

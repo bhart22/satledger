@@ -6,13 +6,13 @@
   <meta name="description" content="Track Bitcoin transactions, wallet holdings, cost basis, and P&L. Export to CoinLedger for tax reporting.">
   <meta name="theme-color" content="#0a0a0a">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://accounts.google.com https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com https://api.coinbase.com https://api.exchange.coinbase.com https://www.googleapis.com https://accounts.google.com https://oauth2.googleapis.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://accounts.google.com https://*.googleusercontent.com; frame-src https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://accounts.google.com https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com https://api.coinbase.com https://api.exchange.coinbase.com https://www.googleapis.com https://accounts.google.com https://oauth2.googleapis.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; font-src 'self'; img-src 'self' data: blob: https://accounts.google.com https://*.googleusercontent.com; frame-src https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'">
   <link rel="icon" type="image/png" sizes="32x32" href="images/favicon-32.png">
   <link rel="manifest" href="manifest.json">
   <link rel="apple-touch-icon" href="images/apple-touch-icon.png">
   <title>SatLedger — Bitcoin Portfolio Tracker</title>
-  <script crossorigin="anonymous" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z" src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
-  <script crossorigin="anonymous" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1" src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+  <script integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z" src="vendor/react-18.3.1.production.min.js"></script>
+  <script integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1" src="vendor/react-dom-18.3.1.production.min.js"></script>
   <script crossorigin="anonymous" integrity="sha384-ezQ6HS3FLspd9te19o2McUV6FAK091+GG7KO54f/R8DKgCDi7fULhapNrd5LY+vG" src="https://unpkg.com/@babel/standalone@7.29.7/babel.min.js"></script>
   <script>
     // Refuse to run framed. A meta CSP can't set frame-ancestors, so without this a hostile
@@ -375,7 +375,7 @@
           '<h1 style="font-size:1.25rem;margin-bottom:.75rem">SatLedger could not start</h1>' +
           '<p style="margin-bottom:1rem;color:#555">Your data is still saved in this browser. Download a copy before trying anything else.</p>' +
           '<div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1.25rem">' +
-            '<button id="sat-rescue-btn" style="padding:.6rem 1rem;border-radius:999px;border:0;background:#f7931a;color:#fff;font-weight:600;cursor:pointer">Download my data</button>' +
+            '<button id="sat-rescue-btn" style="padding:.6rem 1rem;border-radius:999px;border:0;background:#f7931a;color:#13151a;font-weight:600;cursor:pointer">Download my data</button>' +
             '<button id="sat-reload-btn" style="padding:.6rem 1rem;border-radius:999px;border:1px solid #ccc;background:#fff;cursor:pointer">Reload</button>' +
             '<button id="sat-clearcache-btn" style="padding:.6rem 1rem;border-radius:999px;border:1px solid #ccc;background:#fff;cursor:pointer">Clear cached prices &amp; reload</button>' +
           '</div>' +
@@ -436,7 +436,7 @@
       });
     })();
   </script>
-  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link href="vendor/fonts/fonts.css" rel="stylesheet">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     :root {
@@ -584,10 +584,15 @@
       background-position:10px 10px;
     }
 
+    /* Keyboard focus ring for every control. :where() keeps it at the specificity of a single
+       pseudo-class, so a component that draws its own focus style later in the sheet still wins.
+       Programmatic focus on modal containers (tabindex="-1") is left alone. */
+    :where(button, a[href], summary, [tabindex]:not([tabindex="-1"]), [role="switch"], [role="tab"], [role="button"]):focus-visible { outline:2px solid var(--bitcoin-orange); outline-offset:2px; }
     /* Buttons */
     .btn { padding:.5rem 1rem; border-radius:8px; font-size:.8125rem; font-weight:500; border:none; cursor:pointer; transition:all .15s; font-family:inherit; white-space:nowrap; display:inline-flex; align-items:center; gap:.375rem; }
     .btn:active { transform:translateY(1px); }
-    .btn-primary { background:var(--bitcoin-orange); color:#fff; }
+    /* Dark text: white on #f7931a is 2.3:1, under WCAG AA even for large text; #13151a is 7.9:1 (as on Market) */
+    .btn-primary { background:var(--bitcoin-orange); color:#13151a; }
     .btn-primary:hover { background:#e8890f; box-shadow:var(--shadow-md); }
     .btn-secondary { background:var(--bg-tertiary); color:var(--text-primary); border:1px solid var(--border-color); }
     .btn-secondary:hover { border-color:var(--border-hover); background:var(--bg-secondary); }
@@ -665,9 +670,9 @@
     /* Search/filter bar */
     .filter-bar { display:flex; gap:.625rem; align-items:center; flex-wrap:wrap; padding:1rem 1.5rem; border-bottom:1px solid var(--border-color); background:var(--bg-tertiary); }
     .search-input { padding:.5rem .875rem; border:1px solid var(--border-color); border-radius:8px; font-size:.8125rem; background:var(--bg-secondary); color:var(--text-primary); font-family:inherit; flex:1; min-width:160px; transition:border-color .15s; }
-    .search-input:focus { outline:none; border-color:var(--bitcoin-orange); box-shadow:0 0 0 3px rgba(247,147,26,.1); }
+    .search-input:focus { outline:none; border-color:var(--bitcoin-orange); box-shadow:0 0 0 3px rgba(247,147,26,.4); }
     .filter-select { padding:.5rem .75rem; border:1px solid var(--border-color); border-radius:8px; font-size:.8125rem; background:var(--bg-secondary); color:var(--text-primary); font-family:inherit; cursor:pointer; }
-    .filter-select:focus { outline:none; border-color:var(--bitcoin-orange); }
+    .filter-select:focus { outline:none; border-color:var(--bitcoin-orange); box-shadow:0 0 0 3px rgba(247,147,26,.4); }
     .filter-count { font-size:.75rem; color:var(--text-tertiary); white-space:nowrap; margin-left:auto; }
     .dashboard-filter-row { display:flex; gap:.625rem; align-items:flex-start; flex-wrap:wrap; margin-bottom:.75rem; }
     .dashboard-filter-label { display:flex; flex-direction:column; gap:.125rem; min-width:110px; padding-top:.35rem; }
@@ -703,7 +708,7 @@
     .form-input, .form-select { padding:.5rem .75rem; border:1px solid var(--border-color); border-radius:8px; font-size:.875rem; font-family:'IBM Plex Sans',sans-serif; background:var(--bg-secondary); color:var(--text-primary); transition:border-color .15s; }
     .form-input[type=number] { font-family:'JetBrains Mono',monospace; }
     .form-input::placeholder { color:var(--text-tertiary); }
-    .form-input:focus, .form-select:focus { outline:none; border-color:var(--bitcoin-orange); box-shadow:0 0 0 3px rgba(247,147,26,.1); }
+    .form-input:focus, .form-select:focus { outline:none; border-color:var(--bitcoin-orange); box-shadow:0 0 0 3px rgba(247,147,26,.4); }
     .price-wrap { position:relative; }
     .price-wrap .form-input { padding-right:2.5rem; }
     /* iOS Safari zooms the whole page into any focused field under 16px and leaves it zoomed.
@@ -882,7 +887,7 @@
     .page-btns { display:flex; gap:.375rem; }
     .page-btn { padding:.375rem .625rem; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-secondary); color:var(--text-primary); font-size:.8125rem; cursor:pointer; font-family:inherit; transition:all .15s; }
     .page-btn:hover:not(:disabled) { border-color:var(--bitcoin-orange); color:var(--bitcoin-orange); }
-    .page-btn.active { background:var(--bitcoin-orange); color:#fff; border-color:var(--bitcoin-orange); }
+    .page-btn.active { background:var(--bitcoin-orange); color:#13151a; border-color:var(--bitcoin-orange); }
     .page-btn:disabled { opacity:.4; cursor:not-allowed; }
 
 
@@ -913,7 +918,7 @@
     .wizard-missing { display:flex; align-items:center; gap:.375rem; font-size:.75rem; color:#d97706; font-weight:600; margin-top:.375rem; }
     .wizard-summary-row { display:flex; justify-content:space-between; align-items:center; padding:.5rem 0; border-bottom:1px solid var(--border-color); font-size:.875rem; }
     .wizard-summary-row:last-child { border-bottom:none; }
-    .wizard-count-badge { display:inline-flex; align-items:center; justify-content:center; background:var(--bitcoin-orange); color:#fff; border-radius:100px; font-size:.6875rem; font-weight:700; padding:.15rem .5rem; margin-left:.375rem; }
+    .wizard-count-badge { display:inline-flex; align-items:center; justify-content:center; background:var(--bitcoin-orange); color:#13151a; border-radius:100px; font-size:.6875rem; font-weight:700; padding:.15rem .5rem; margin-left:.375rem; }
 
     /* Separator */
     .sep { height:1px; background:var(--border-color); margin:1rem 0; }
@@ -1234,7 +1239,7 @@ function useThrottledCallback(fn, delay) {
 // Two versions on purpose: APP_VERSION is what the UI shows, BACKUP_SCHEMA_VERSION is a
 // data contract read by importers. Collapsing them guarantees pain at the first real
 // migration. Keep APP_VERSION in sync with the footer in index.html.
-const APP_VERSION = '6.2';
+const APP_VERSION = '6.3';
 const BACKUP_SCHEMA_VERSION = 2;
 const HISTORICAL_PRICE_CACHE_KEY = 'btc-price-history-v1';
 // Earliest daily candle Coinbase Exchange has for BTC-USD (checked against the API).
@@ -2164,6 +2169,25 @@ const nextCommitStamp = () => {
   let prev = NaN;
   try { prev = Date.parse(localStorage.getItem('btc-last-modified') || ''); } catch {}
   return new Date(Number.isFinite(prev) && prev >= now ? prev + 1 : now).toISOString();
+};
+// ─── Backup reminder ──────────────────────────────────────────────────────────
+// localStorage is the only copy unless Drive sync is on, and browsers do clear it (Safari after
+// seven days without a visit, any browser under storage pressure). Whether to nudge for a Full
+// Backup: only with data, without Drive keeping a copy, when something changed since the last
+// download on this device, and that download is missing or BACKUP_REMINDER_DAYS old. The
+// bookkeeping keys (btc-last-backup, btc-backup-snooze) are per device: never synced or backed up.
+const BACKUP_REMINDER_DAYS = 30;
+const BACKUP_SNOOZE_DAYS = 7;
+const backupReminder = ({ hasData, syncCovered, lastBackupAt, lastModifiedAt, snoozedUntil, now = Date.now() }) => {
+  if(!hasData || syncCovered) return null;
+  const snooze = Date.parse(snoozedUntil || '');
+  if(Number.isFinite(snooze) && snooze > now) return null;
+  const backup = Date.parse(lastBackupAt || '');
+  if(!Number.isFinite(backup)) return { never:true, days:null };
+  const modified = Date.parse(lastModifiedAt || '');
+  if(Number.isFinite(modified) && modified <= backup) return null;
+  const days = Math.floor((now - backup) / 86400000);
+  return days >= BACKUP_REMINDER_DAYS ? { never:false, days } : null;
 };
 // Take a sell out of the average-cost pool. The pool only holds coins with a cost basis, so a
 // sell can exceed it — the rest came from excluded transactions. That excess used to be taken
@@ -4725,7 +4749,7 @@ class ErrorBoundary extends React.Component {
   render() {
     if(!this.state.error) return this.props.children;
     const wrap = {maxWidth:640,margin:'12vh auto',padding:'2rem',fontFamily:'system-ui,-apple-system,sans-serif',lineHeight:1.6};
-    const btn = {padding:'.6rem 1rem',borderRadius:999,border:0,background:'#f7931a',color:'#fff',fontWeight:600,cursor:'pointer'};
+    const btn = {padding:'.6rem 1rem',borderRadius:999,border:0,background:'#f7931a',color:'#13151a',fontWeight:600,cursor:'pointer'};
     const btn2 = {padding:'.6rem 1rem',borderRadius:999,border:'1px solid #ccc',background:'transparent',cursor:'pointer'};
     return (
       <div style={wrap}>
@@ -8910,6 +8934,20 @@ function App() {
   const lastPriceHistoryFetchRef = useRef(Date.now());
   const [toast, setToast] = useState(null);
   const [toastAction, setToastAction] = useState(null);
+  // Backup reminder bookkeeping (per device; see backupReminder)
+  const [lastBackupAt, setLastBackupAt] = useState(() => { try { return localStorage.getItem('btc-last-backup'); } catch { return null; } });
+  const [backupSnoozedUntil, setBackupSnoozedUntil] = useState(() => { try { return localStorage.getItem('btc-backup-snooze'); } catch { return null; } });
+  // Whether the browser has promised not to evict this origin's storage. null = unknown (the
+  // StorageManager API is missing, or not asked yet).
+  const [storagePersisted, setStoragePersisted] = useState(null);
+  const requestPersistentStorage = React.useCallback(async () => {
+    try {
+      if(!navigator.storage?.persist) return null;
+      const granted = await navigator.storage.persist();
+      setStoragePersisted(granted);
+      return granted;
+    } catch { return null; }
+  }, []);
   // Set by the deploy check in the head script
   const [updateAvailable, setUpdateAvailable] = useState(() => !!window.__satUpdateAvailable);
   useEffect(() => {
@@ -10621,7 +10659,48 @@ function App() {
       lastModified: localStorage.getItem('btc-last-modified')||new Date().toISOString(),
     };
     downloadBlob(new Blob([JSON.stringify(payload,null,2)], { type:'application/json' }), `btc-tracker-backup-${todayLocal()}.json`);
+    // The browser gives no signal that the file was actually saved; starting the download is
+    // the best evidence there is.
+    const at = new Date().toISOString();
+    safeSetItem('btc-last-backup', at);
+    setLastBackupAt(at);
   };
+  const snoozeBackupReminder = () => {
+    const until = new Date(Date.now() + BACKUP_SNOOZE_DAYS * 86400000).toISOString();
+    safeSetItem('btc-backup-snooze', until);
+    setBackupSnoozedUntil(until);
+  };
+  // Ask once there is something worth keeping. Chrome and Edge decide silently; Firefox shows a
+  // one-time permission prompt and remembers the answer; Safari grants it mainly to Home Screen
+  // apps. Already-persisted origins get true without asking.
+  const hasLedgerData = transactions.length > 0;
+  useEffect(() => {
+    const sm = navigator.storage;
+    if(!sm?.persisted) return;
+    let cancelled = false;
+    sm.persisted().then(p => {
+      if(cancelled) return;
+      if(p || !hasLedgerData || !sm.persist) { setStoragePersisted(p); return; }
+      return sm.persist().then(g => { if(!cancelled) setStoragePersisted(g); });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [hasLedgerData]);
+  const syncCovered = syncState === 'synced' || syncState === 'syncing'
+    || (() => { try { return localStorage.getItem('btc-sync-enabled') === 'true'; } catch { return false; } })();
+  // btc-last-modified is read at render; it can trail the newest edit by one render, which
+  // only delays the reminder.
+  const backupNudge = backupReminder({
+    hasData: hasLedgerData, syncCovered, lastBackupAt, snoozedUntil: backupSnoozedUntil,
+    lastModifiedAt: (() => { try { return localStorage.getItem('btc-last-modified'); } catch { return null; } })(),
+  });
+  // Safari (not Chrome/Firefox/Edge on iOS, which share its engine but not its UI) outside a
+  // Home Screen app: its seven-day rule is the eviction most users would actually hit.
+  const isSafariBrowserTab = (() => {
+    const ua = navigator.userAgent || '';
+    const standalone = navigator.standalone === true || window.matchMedia?.('(display-mode: standalone)').matches;
+    return !standalone && /Safari\//.test(ua) && !/Chrome\/|Chromium\/|CriOS\/|FxiOS\/|EdgiOS\/|Edg\/|Android/.test(ua);
+  })();
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
   // ─── Import Backup / CSV ──────────────────────────────────────────────────
   const importCSV = (e) => {
@@ -10897,6 +10976,26 @@ function App() {
         {/* ── DASHBOARD ── */}
         {tab==='dashboard' && (
           <>
+            {/* Backup reminder: only while Drive sync isn't keeping a copy (see backupReminder) */}
+            {backupNudge && (
+              <div data-backup-reminder style={{background:'var(--bitcoin-light)',border:'1px solid var(--bitcoin-orange)',borderRadius:12,padding:'1rem 1.5rem',marginBottom:'1.25rem',display:'flex',alignItems:'center',justifyContent:'space-between',gap:'1rem',flexWrap:'wrap'}}>
+                <div style={{display:'flex',alignItems:'center',gap:'.75rem',flex:'1 1 260px'}}>
+                  <span style={{color:'var(--bitcoin-orange)',display:'flex'}}>{Icon.Download({width:22,height:22})}</span>
+                  <div>
+                    <div style={{fontWeight:600,fontSize:'.9375rem'}}>Back up your ledger</div>
+                    <div style={{fontSize:'.8125rem',color:'var(--text-secondary)',marginTop:'.125rem',lineHeight:1.5}}>
+                      {backupNudge.never
+                        ? 'Your records live only in this browser, which can clear them. Download a backup, or turn on Google Drive sync in Settings.'
+                        : `Your last backup from this device was ${backupNudge.days} days ago, and your records have changed since.`}
+                    </div>
+                  </div>
+                </div>
+                <div style={{display:'flex',gap:'.5rem',flexWrap:'wrap'}}>
+                  <button type="button" className="btn btn-secondary" onClick={snoozeBackupReminder}>Remind me later</button>
+                  <button type="button" className="btn btn-primary" onClick={exportBackupJSON}>Download Backup</button>
+                </div>
+              </div>
+            )}
             {/* Transfer wizard banner */}
             {(()=>{
               const incomplete = transactions.filter(t=>t.type==='Transfer'&&(!t.wallet||!t.wallet2)); // Consolidation excluded — same-wallet adjustment
@@ -11876,13 +11975,46 @@ function App() {
                   <div style={{flex:1,minWidth:200}}>
                     <div style={{fontSize:'.9375rem',fontWeight:600,marginBottom:'.25rem'}}>Download Tracker Backup</div>
                     <div style={{fontSize:'.8125rem',color:'var(--text-secondary)',lineHeight:1.6}}>
-                      Export a full encrypted backup including transactions, wallets, settings, and your encrypted vault. Use this file to restore everything via Settings → Import.
+                      Export a full backup of your transactions, wallets and settings, plus your vault. The vault stays encrypted; everything else in the file is readable, so keep it somewhere private. Restore it via Settings → Import.
+                    </div>
+                    <div data-last-backup style={{fontSize:'.8125rem',color:'var(--text-secondary)',marginTop:'.5rem'}}>
+                      Last backup from this device: <strong style={{color:'var(--text-primary)'}}>{(() => {
+                        const t = Date.parse(lastBackupAt || '');
+                        if(!Number.isFinite(t)) return 'never';
+                        const days = Math.floor((Date.now() - t) / 86400000);
+                        const d = new Date(t);
+                        const local = `${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}/${d.getFullYear()}`;
+                        return `${local} (${days === 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`})`;
+                      })()}</strong>
                     </div>
                   </div>
                   <button className="btn btn-primary" onClick={exportBackupJSON} style={{display:'inline-flex',alignItems:'center',gap:'.5rem'}}>
                     {Icon.Download({width:14,height:14})} Download Full Backup
                   </button>
                 </div>
+                {storagePersisted !== null && (
+                  <div data-storage-status={storagePersisted ? 'persistent' : 'best-effort'} style={{display:'flex',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:'1rem',marginTop:'1.25rem',paddingTop:'1.25rem',borderTop:'1px solid var(--border-color)'}}>
+                    <div style={{flex:1,minWidth:200}}>
+                      <div style={{fontSize:'.9375rem',fontWeight:600,marginBottom:'.25rem'}}>
+                        Storage on this device: {storagePersisted ? 'protected' : 'not protected'}
+                      </div>
+                      <div style={{fontSize:'.8125rem',color:'var(--text-secondary)',lineHeight:1.6}}>
+                        {storagePersisted
+                          ? 'This browser has agreed not to clear SatLedger’s data to free up space. Clearing site data yourself still removes it, so keep a backup or Drive sync anyway.'
+                          : 'The browser may clear SatLedger’s data when the device runs low on space. Keep Google Drive sync on, or download a backup regularly.'}
+                        {isSafariBrowserTab && !storagePersisted && (
+                          <> Safari also deletes a website’s data after seven days of use without a visit{isIOS ? '. Adding SatLedger to your Home Screen (Share → Add to Home Screen) exempts it.' : '.'}</>
+                        )}
+                      </div>
+                    </div>
+                    {!storagePersisted && (
+                      <button type="button" className="btn btn-secondary" onClick={async () => {
+                        const granted = await requestPersistentStorage();
+                        showToast(granted ? 'Storage is now protected on this device' : 'The browser declined. It decides on its own, usually from how often you use the site.', 6000);
+                      }}>Ask the browser to keep it</button>
+                    )}
+                  </div>
+                )}
                 <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:'1rem',marginTop:'1.25rem',paddingTop:'1.25rem',borderTop:'1px solid var(--border-color)'}}>
                   <div style={{flex:1,minWidth:200}}>
                     <div style={{fontSize:'.9375rem',fontWeight:600,marginBottom:'.25rem'}}>Backfill Reward USD Values</div>

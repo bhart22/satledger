@@ -93,3 +93,38 @@ Findings from the full-project review on 2026-10-18. `[x]` done, `[~]` partly do
 - **2026-10-19**: `6679c35` build step live (checked in headless Chrome against satledger.com), `cdd92ce`
   Cloudflare Web Analytics allowed, with a privacy policy update. Then: CSV export dates at noon, current
   passphrase required for vault change, touch targets, form autofocus, undo on delete, Duplicate, shortcuts.
+
+---
+
+# 2026-12-26 review
+
+Recommendations from the second full-project review. `[x]` done, `[ ]` open.
+
+## Data safety
+- [x] Ask for persistent storage (`navigator.storage.persist()`) once there is data; Export shows
+  whether it was granted, with Safari's seven-day eviction rule and the Home Screen exemption
+- [x] Backup reminder on the Dashboard when Drive sync is off (never backed up on this device, or
+  30+ days old with changes since), snoozable for a week; Export shows the last backup date.
+  The Backup card no longer calls the file "encrypted": only the vault inside it is
+
+## Security / privacy
+- [ ] Optional end-to-end encryption of the Drive payload (sync passphrase, reuse the vault crypto)
+- [x] Self-host fonts (`vendor/fonts/`); no request to Google Fonts on any page
+- [x] Self-host React (`vendor/`); the build checks each vendored script against its integrity
+  attribute and refuses any third-party `<script src>`
+- [x] `Strict-Transport-Security` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`
+- [ ] Landing page (`index.html`) CSP still allows `'unsafe-inline'` scripts
+- [ ] Optional app lock (passcode + idle lock) for shared computers
+
+## UI / UX
+- [x] Primary buttons: dark text on orange (7.9:1) instead of white (2.3:1)
+- [x] Global `:focus-visible` ring; input focus glow strengthened
+- [ ] Orange text on light backgrounds (active nav item, links) is also under 4.5:1 in light mode
+- [ ] First-run guide or demo data
+- [ ] Bulk select / delete / move / exclude on Transactions
+
+## Features
+- [ ] Form 8949-style export
+- [ ] Printable year-end tax summary
+- [ ] Opt-in on-chain balance check (address / xpub) for reconciliation
+- [ ] Currencies other than USD

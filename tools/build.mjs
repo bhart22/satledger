@@ -10,8 +10,8 @@
 // 'unsafe-inline' scripts, which leaves the CSP almost no XSS protection.
 //
 // The build compiles the JSX block with esbuild, inlines the result, drops the Babel script,
-// and pins script-src to hashes of the page's inline scripts plus the exact CDN files. The
-// output is still a single self-contained HTML file.
+// and pins script-src to hashes of the page's inline scripts (React is served from vendor/). The
+// output is one HTML file, loading only same-origin scripts beside the hashed inline ones.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -70,12 +70,21 @@ const versionJson = JSON.stringify({ build: buildId }) + '\n';
 const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
 if (inline.length < 2) fail(`expected at least 2 inline scripts, found ${inline.length}`);
 const hashes = inline.map(s => `'sha256-${createHash('sha256').update(s, 'utf8').digest('base64')}'`);
-const cdn = [...html.matchAll(/<script[^>]*src="(https:\/\/unpkg\.com\/[^"]+)"/g)].map(m => m[1]);
-if (cdn.length !== 2) fail(`expected the 2 React CDN scripts, found ${cdn.length}`);
+// React is self-hosted in vendor/ (covered by 'self'); in-browser Babel, removed above, was
+// the only CDN script, so nothing on unpkg may remain. Each vendored script keeps its
+// integrity attribute, checked here against the file so a changed copy can't ship silently.
+const cdn = [...html.matchAll(/<script[^>]*src="(https?:\/\/[^"]+)"/g)].map(m => m[1]);
+if (cdn.length) fail(`unexpected third-party <script> in the built page: ${cdn.join(', ')}`);
+const vendored = [...html.matchAll(/<script integrity="(sha384-[^"]+)" src="(vendor\/[^"]+)"><\/script>/g)];
+if (vendored.length !== 2) fail(`expected the 2 vendored React scripts with integrity, found ${vendored.length}`);
+for (const [, integrity, src] of vendored) {
+  const actual = 'sha384-' + createHash('sha384').update(readFileSync(join(REPO_ROOT, src))).digest('base64');
+  if (actual !== integrity) fail(`${src} does not match its integrity attribute (${actual})`);
+}
 // static.cloudflareinsights.com: the Cloudflare Web Analytics beacon, which Pages injects as
 // an external script carrying its own SRI. Cloudflare's per-request inline JS-detections
 // script can't be hashed and stays blocked.
-const scriptSrc = ["'self'", ...hashes, ...cdn, 'https://accounts.google.com/gsi/client', 'https://static.cloudflareinsights.com'].join(' ');
+const scriptSrc = ["'self'", ...hashes, 'https://accounts.google.com/gsi/client', 'https://static.cloudflareinsights.com'].join(' ');
 const cspRe = /(<meta http-equiv="Content-Security-Policy" content="[^"]*?)script-src [^;]*;/;
 if (!cspRe.test(html)) fail('CSP script-src directive not found');
 html = html.replace(cspRe, `$1script-src ${scriptSrc};`);

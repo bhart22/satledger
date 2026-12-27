@@ -35,7 +35,8 @@ check('sw.js precaches the vendored chart library', vendorFiles.some(f => /^vend
 const cached = await evaluate(`return caches.keys().then(async keys => ({ keys,
   files: await Promise.all(${JSON.stringify(vendorFiles)}.map(f => caches.open(${JSON.stringify(cacheName)}).then(c => c.match('/' + f)).then(r => !!r && r.ok))) }));`);
 check(`install created ${cacheName} and nothing older`, JSON.stringify(cached?.keys) === JSON.stringify([cacheName]), JSON.stringify(cached?.keys));
-check('the vendored chart library is in the cache', cached?.files?.length > 0 && cached.files.every(Boolean), JSON.stringify(cached));
+check('every vendored file (chart library, React, fonts) is in the cache', cached?.files?.length > 0 && cached.files.every(Boolean), JSON.stringify(cached));
+check('sw.js precaches the self-hosted React and fonts', ['vendor/react-18.3.1.production.min.js', 'vendor/react-dom-18.3.1.production.min.js', 'vendor/fonts/fonts.css'].every(f => vendorFiles.includes(f)), JSON.stringify(vendorFiles));
 await navigate('/app');            // now controlled by the worker
 check('page is controlled by the worker', await evaluate(`return !!navigator.serviceWorker.controller;`));
 
@@ -49,8 +50,11 @@ check('offline: /app.html renders from cache', !!(await appRendered()), await ap
 await navigate('/app', 3000);
 check('offline: /app renders from cache', !!(await appRendered()), await appRendered());
 // The Market tab loads the chart library on first open; offline it must come from the cache.
-const vendorOffline = await evaluate(`return Promise.all(${JSON.stringify(vendorFiles)}.map(f => fetch('/' + f).then(r => r.ok && r.text()).then(t => !!t && t.includes('LightweightCharts')).catch(() => false)));`);
+const chartFiles = vendorFiles.filter(f => f.includes('lightweight-charts'));
+const vendorOffline = await evaluate(`return Promise.all(${JSON.stringify(chartFiles)}.map(f => fetch('/' + f).then(r => r.ok && r.text()).then(t => !!t && t.includes('LightweightCharts')).catch(() => false)));`);
 check('offline: the vendored chart library is served from the cache', vendorOffline?.length > 0 && vendorOffline.every(Boolean), JSON.stringify(vendorOffline));
+const othersOffline = await evaluate(`return Promise.all(${JSON.stringify(vendorFiles.filter(f => !chartFiles.includes(f)))}.map(f => fetch('/' + f).then(r => r.ok).catch(() => false)));`);
+check('offline: React and the fonts are served from the cache', othersOffline?.length > 0 && othersOffline.every(Boolean), JSON.stringify(othersOffline));
 await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 
 const failed = report();

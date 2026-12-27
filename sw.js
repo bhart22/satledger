@@ -1,9 +1,9 @@
-// SatLedger service worker — offline support and CDN asset caching
-const CACHE_NAME = 'satledger-v6';
+// SatLedger service worker — offline support and asset caching
+const CACHE_NAME = 'satledger-v7';
 const NETWORK_TIMEOUT_MS = 4000;
 
 // Split so one unreachable URL can't silently disable offline support entirely.
-// cache.addAll() is atomic: a blocked unpkg (corporate proxy, DNS filter, ad blocker) used to
+// cache.addAll() is atomic: a blocked CDN (corporate proxy, DNS filter, ad blocker) used to
 // reject the whole install, so the worker never activated and nothing was ever cached.
 // CRITICAL stays atomic on purpose — if app.html can't be fetched, the install SHOULD fail.
 const CRITICAL_URLS = [
@@ -13,6 +13,10 @@ const CRITICAL_URLS = [
   './manifest.json',
   './images/favicon-32.png',
   './images/icon-192.png',
+  // React, self-hosted since 6.3: same origin as app.html, so if the page can be fetched these
+  // can too, and the app cannot start offline without them.
+  './vendor/react-18.3.1.production.min.js',
+  './vendor/react-dom-18.3.1.production.min.js',
 ];
 
 // Nice to have offline, but never worth failing the install over. Each is added individually.
@@ -28,9 +32,12 @@ const OPTIONAL_URLS = [
   // The Market chart library, self-hosted and loaded on first open of the Market tab. The version
   // is in the filename, so a new version is a new URL (and a CACHE_NAME bump).
   './vendor/lightweight-charts-5.3.0.standalone.production.js',
-  // Pinned CDN scripts — immutable, safe to cache forever (SRI still verified on use)
-  'https://unpkg.com/react@18.3.1/umd/react.production.min.js',
-  'https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js',
+  // Self-hosted fonts. The pages render with fallback fonts without them.
+  './vendor/fonts/fonts.css',
+  './vendor/fonts/inter-latin-wght-normal.woff2',
+  './vendor/fonts/space-grotesk-latin-wght-normal.woff2',
+  './vendor/fonts/jetbrains-mono-latin-wght-normal.woff2',
+  './vendor/fonts/ibm-plex-sans-latin-wght-normal.woff2',
 ];
 
 // Hosts the SW must never intercept: live data and auth flows
@@ -129,14 +136,14 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Everything else cacheable (pinned CDN scripts, fonts, images): cache-first
+  // Everything else from this origin (vendored scripts, fonts, images): cache-first. Other
+  // origins pass through untouched.
+  if (url.origin !== self.location.origin) return;
   event.respondWith(
     caches.match(req).then(cached => {
       if (cached) return cached;
       return fetch(req).then(resp => {
-        const cacheable = resp.ok || resp.type === 'opaque';
-        const isFont = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
-        if (cacheable && (url.origin === self.location.origin || url.hostname === 'unpkg.com' || isFont)) {
+        if (resp.ok && resp.type === 'basic') {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then(cache => cache.put(req, copy));
         }

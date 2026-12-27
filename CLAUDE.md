@@ -40,8 +40,9 @@ and it is built one phase at a time from `docs/market-implementation-plan.md`.
 `<script type="text/babel">` block with esbuild, drops the Babel tag, stamps a content-hash build
 id into the `__SATLEDGER_BUILD_ID__` placeholder (also written to `version.json`, which open tabs
 poll to offer a reload), and rewrites the meta CSP `script-src` to hashes of the inline scripts.
-Consequence: any new inline `<script>` or CDN script must be accounted for in `tools/build.mjs`
-(it asserts exactly 2 unpkg scripts after removing Babel).
+Consequence: any new inline `<script>` or external script must be accounted for in `tools/build.mjs`
+(after removing Babel it allows no third-party `<script src>`, and asserts exactly 2 vendored React
+scripts whose `integrity` matches the file in `vendor/`).
 
 ## Commands
 
@@ -170,8 +171,12 @@ Sync has a history of silent data loss; keep these invariants when touching it, 
 - Cloudflare injects an inline JS-detection script that the hash-based CSP blocks — expected.
 - If you change caching logic or the precache list in `sw.js`, bump `CACHE_NAME`.
   `CRITICAL_URLS` is atomic on purpose; `OPTIONAL_URLS` are added one by one.
-- CDN scripts are version-pinned with SRI; changing a version means updating the integrity hash
-  and the matching URL in `sw.js`.
+- React is self-hosted in `vendor/` (version in the filename) with an `integrity` attribute that
+  `npm run build` checks. Changing the version means new files, new integrity hashes, the
+  `CRITICAL_URLS` entries in `sw.js` and a `CACHE_NAME` bump. In-browser Babel (dev only) is the
+  one script still loaded from unpkg, and the build removes it.
+- Fonts are self-hosted in `vendor/fonts/` (`fonts.css`, OFL licences beside them); the CSPs allow
+  `font-src 'self'` only. No page may load anything from Google unless the user turns on sync.
 - `vendor/` holds the self-hosted Market chart library (Lightweight Charts, version in the
   filename, upstream `LICENSE`/`NOTICE` beside it, byte-exact via `.gitattributes`). It is loaded
   lazily by `loadChartLibrary()` under `script-src 'self'`, so `tools/build.mjs` does not see it.

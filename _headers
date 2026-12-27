@@ -10,6 +10,12 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  # HTTPS only for a year once a browser has seen the site. No includeSubDomains or preload:
+  # those commit every current and future subdomain and are slow to undo.
+  Strict-Transport-Security: max-age=31536000
+  # Keeps other windows from holding a reference to this one. allow-popups because Google's
+  # sign-in popup must still be able to report back to the page that opened it.
+  Cross-Origin-Opener-Policy: same-origin-allow-popups
 
 # The service worker and the deploy-version probe must never be served stale
 /sw.js

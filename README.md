@@ -43,7 +43,8 @@ A personal Bitcoin portfolio tracker that runs entirely in your browser. No serv
 - **Inheritance vault** — Store encrypted inheritance instructions (not seed phrases) protected by a passphrase (AES-256-GCM, PBKDF2-SHA256 at 600k iterations)
 - **Hide values** — One-click privacy toggle blurs all financial data (BTC price charts remain visible)
 - **Export** — Full JSON backup/restore and CoinLedger-compatible CSV for tax reporting
-- **Hardened delivery** — Content-Security-Policy, version-pinned CDN scripts with Subresource Integrity, OAuth tokens kept in sessionStorage only
+- **Backup reminders** — With Drive sync off, the Dashboard reminds you to download a backup (never on this device, or 30+ days old with changes since). The app asks the browser for persistent storage, and Export shows whether it was granted, with Safari's seven-day rule explained
+- **Hardened delivery** — Content-Security-Policy with hashed inline scripts, React and fonts self-hosted (no CDN or Google Fonts request on load), HSTS, OAuth tokens kept in sessionStorage only
 
 ### Interface
 - **Light & dark themes** — Toggle in the sidebar
@@ -58,7 +59,8 @@ A personal Bitcoin portfolio tracker that runs entirely in your browser. No serv
 
 ## Tech Stack
 
-- **React 18** from version-pinned CDN scripts with SRI
+- **React 18.3.1** — self-hosted under `vendor/` (MIT, `LICENSE-react`), with integrity attributes the build checks against the files
+- **Fonts** — Inter, Space Grotesk, JetBrains Mono and IBM Plex Sans, self-hosted under `vendor/fonts/` (SIL OFL 1.1, from the `@fontsource-variable` packages)
 - **Single HTML file** — `app.dev.html` runs as-is (in-browser Babel); `npm run build` compiles it into the deployed `app.html`
 - **SVG charts** — The Dashboard's charts are custom-built, with no library
 - **TradingView Lightweight Charts™ 5.3.0** — The Market tab's chart, self-hosted under `vendor/` (Apache License 2.0; `LICENSE` and `NOTICE` beside it) and loaded only when the tab opens. Attribution: the library's logo stays on the chart, and the Market tab credits "Charts by TradingView Lightweight Charts™ — Copyright (c) 2025 TradingView, Inc." with a link to tradingview.com
@@ -137,7 +139,7 @@ Since it's a static site, you can also host it anywhere:
 
 Pages are served network-first by the service worker, so content changes to `app.html`/`index.html` propagate on the next load automatically. However, if you change the caching logic **or the precache list** in `sw.js`, bump the `CACHE_NAME` constant (e.g. `satledger-v2` → `satledger-v3`) so the new worker evicts the old cache on activation.
 
-The precache list is split into `CRITICAL_URLS` (atomic — if these can't be fetched the install *should* fail) and `OPTIONAL_URLS` (added individually, so one blocked CDN can't silently disable offline support altogether).
+The precache list is split into `CRITICAL_URLS` (atomic — if these can't be fetched the install *should* fail) and `OPTIONAL_URLS` (added individually, so one missing optional file can't silently disable offline support altogether).
 
 ## Tips
 

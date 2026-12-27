@@ -9,10 +9,8 @@
   <link rel="apple-touch-icon" href="images/apple-touch-icon.png">
   <meta name="theme-color" content="#0a0a0a">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <link href="vendor/fonts/fonts.css" rel="stylesheet">
   <script>
     (function() {
       try {
@@ -112,7 +110,7 @@
     }
     .btn-primary {
       background: var(--bitcoin-orange);
-      color: #fff;
+      color: #13151a; /* white on #f7931a is 2.3:1; this is 7.9:1 */
     }
     .btn-primary:hover { opacity: .9; }
     .btn-secondary {
@@ -434,7 +432,7 @@
       <a href="https://github.com/bhart22/satledger" target="_blank" rel="noreferrer">GitHub</a>
     </div>
     <!-- Keep in sync with APP_VERSION in app.html -->
-    <div class="footer-copy">v6.2</div>
+    <div class="footer-copy">v6.3</div>
   </footer>
 
   <script>

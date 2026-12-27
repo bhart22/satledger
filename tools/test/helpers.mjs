@@ -31,7 +31,8 @@ const exported = ['normalizeDate','isRealDate','numOr','newTxId','ensureTxIds','
   'txWalletDeltas','txPortfolioDelta','applyTxToCostPool','rewardPriceFor',
   'compareTx','txInstant','migrateTxTimestamps','nextSequenceAt','localPartsToUtcIso','txToLocalParts','fmtTxDate','fmtUtcStamp',
   'backfillRewardUsd','migrateRewardCategory','rewardUsdFromPrice','withStatedRewardValue','dailyClose','hasUsdValue','REWARD_CATEGORIES',
-  'parseReportedSats','reportedBalanceOf','reconcileWallet','rewardIncomeByYear'];
+  'parseReportedSats','reportedBalanceOf','reconcileWallet','rewardIncomeByYear',
+  'backupReminder','BACKUP_REMINDER_DAYS'];
 const fn = new Function(`${src}\nreturn {${exported.join(',')}};`);
 const H = fn();
 
@@ -553,6 +554,22 @@ ok(/^\d{4}-\d{2}-\d{2}$/.test(H.todayLocal()), 'todayLocal shape');
     { year: '2025', count: 4, sats: 700000, cents: 10030, missing: 1, estimated: 1, excluded: 1, byCategory: { cash_back: 10010, interest: 20 } },
   ], 'totals per UTC year, newest first; missing, estimated and excluded rewards counted apart');
   eq(H.rewardIncomeByYear([]), [], 'no rewards → no years');
+}
+
+// ── backup reminder ─────────────────────────────────────────────────────────
+{
+  const now = Date.parse('2026-12-26T12:00:00Z');
+  const daysAgo = d => new Date(now - d * 86400000).toISOString();
+  const base = { hasData: true, syncCovered: false, now };
+  eq(H.backupReminder({ ...base }), { never: true, days: null }, 'data, no sync, never backed up → remind');
+  eq(H.backupReminder({ ...base, hasData: false }), null, 'no data → no reminder');
+  eq(H.backupReminder({ ...base, syncCovered: true }), null, 'Drive sync keeps a copy → no reminder');
+  eq(H.backupReminder({ ...base, snoozedUntil: daysAgo(-1) }), null, 'snoozed → no reminder');
+  eq(H.backupReminder({ ...base, snoozedUntil: daysAgo(1) }), { never: true, days: null }, 'an expired snooze no longer hides it');
+  eq(H.backupReminder({ ...base, lastBackupAt: daysAgo(45), lastModifiedAt: daysAgo(2) }), { never: false, days: 45 }, 'old backup and a change since → remind');
+  eq(H.backupReminder({ ...base, lastBackupAt: daysAgo(45), lastModifiedAt: daysAgo(50) }), null, 'nothing changed since the backup → no reminder');
+  eq(H.backupReminder({ ...base, lastBackupAt: daysAgo(H.BACKUP_REMINDER_DAYS - 1), lastModifiedAt: daysAgo(0) }), null, 'a recent backup → no reminder');
+  eq(H.backupReminder({ ...base, lastBackupAt: 'garbage' }), { never: true, days: null }, 'an unreadable stamp counts as never');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
