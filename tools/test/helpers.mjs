@@ -32,7 +32,8 @@ const exported = ['normalizeDate','isRealDate','numOr','newTxId','ensureTxIds','
   'compareTx','txInstant','migrateTxTimestamps','nextSequenceAt','localPartsToUtcIso','txToLocalParts','fmtTxDate','fmtUtcStamp',
   'backfillRewardUsd','migrateRewardCategory','rewardUsdFromPrice','withStatedRewardValue','dailyClose','hasUsdValue','REWARD_CATEGORIES',
   'parseReportedSats','reportedBalanceOf','reconcileWallet','rewardIncomeByYear',
-  'backupReminder','BACKUP_REMINDER_DAYS'];
+  'backupReminder','BACKUP_REMINDER_DAYS',
+  'isSyncEnvelope','makeSyncKey','encryptSyncPayload','decryptSyncPayload','normalizeSyncKey','syncKdfOf'];
 const fn = new Function(`${src}\nreturn {${exported.join(',')}};`);
 const H = fn();
 
@@ -570,6 +571,30 @@ ok(/^\d{4}-\d{2}-\d{2}$/.test(H.todayLocal()), 'todayLocal shape');
   eq(H.backupReminder({ ...base, lastBackupAt: daysAgo(45), lastModifiedAt: daysAgo(50) }), null, 'nothing changed since the backup → no reminder');
   eq(H.backupReminder({ ...base, lastBackupAt: daysAgo(H.BACKUP_REMINDER_DAYS - 1), lastModifiedAt: daysAgo(0) }), null, 'a recent backup → no reminder');
   eq(H.backupReminder({ ...base, lastBackupAt: 'garbage' }), { never: true, days: null }, 'an unreadable stamp counts as never');
+}
+
+// ── encrypted Drive sync ────────────────────────────────────────────────────
+{
+  const code = async p => { try { await p; return 'ok'; } catch (e) { return e.code || e.message; } };
+  const payload = { transactions: [{ id: 't1', amount: '0.1' }], wallets: [], settings: {}, vault: null, lastModified: '2026-12-27T00:00:00.000Z' };
+  const key = await H.makeSyncKey('correct horse battery', { iterations: 1000 });
+  eq(!!H.normalizeSyncKey(key), true, 'a new key is a valid key record');
+  const env = await H.encryptSyncPayload(payload, key);
+  ok(H.isSyncEnvelope(env) && !JSON.stringify(env).includes('t1') && !JSON.stringify(env).includes('lastModified'), 'the envelope carries no plaintext, not even the stamp');
+  eq(await H.decryptSyncPayload(env, key), payload, 'round trip');
+  const again = await H.makeSyncKey('correct horse battery', H.syncKdfOf(env));
+  eq(again.key, key.key, 'the same passphrase on another device derives the same key from the envelope');
+  eq(await code(H.decryptSyncPayload(env, await H.makeSyncKey('wrong', H.syncKdfOf(env)))), 'sync_locked', 'a wrong passphrase is locked, not garbage');
+  eq(await code(H.decryptSyncPayload(env, null)), 'sync_locked', 'no key → locked');
+  eq(await code(H.decryptSyncPayload(env, await H.makeSyncKey('correct horse battery', { iterations: 1000 }))), 'sync_locked', 'a key for another salt (passphrase changed elsewhere) → locked');
+  const tampered = { ...env, data: env.data.slice(0, -4) + (env.data.slice(-4) === 'AAAA' ? 'BBBB' : 'AAAA') };
+  eq(await code(H.decryptSyncPayload(tampered, key)), 'sync_locked', 'tampered ciphertext is refused');
+  eq(await code(H.decryptSyncPayload({ ...env, v: 2 }, key)), 'sync_unreadable', 'an unknown envelope version is unreadable');
+  eq(await code(H.decryptSyncPayload({ ...env, kdf: { ...env.kdf, iterations: 1e9 } }, key)), 'sync_unreadable', 'an absurd iteration count is refused before deriving');
+  eq((await code(H.encryptSyncPayload(payload, { v: 1, salt: 'x' }))), 'sync_locked', 'encrypting needs a valid key');
+  const e2 = await H.encryptSyncPayload(payload, key);
+  ok(e2.cipher.iv !== env.cipher.iv && e2.kdf.salt === env.kdf.salt, 'fresh IV per push, same salt');
+  eq(H.isSyncEnvelope(payload), false, 'a plain payload is not an envelope');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -1,5 +1,5 @@
 // SatLedger service worker — offline support and asset caching
-const CACHE_NAME = 'satledger-v7';
+const CACHE_NAME = 'satledger-v8';
 const NETWORK_TIMEOUT_MS = 4000;
 
 // Split so one unreachable URL can't silently disable offline support entirely.
@@ -9,6 +9,9 @@ const NETWORK_TIMEOUT_MS = 4000;
 const CRITICAL_URLS = [
   './',
   './index.html',
+  // The static pages' scripts (external so their CSP can refuse inline scripts)
+  './js/theme.js',
+  './js/landing.js',
   './app.html',
   './manifest.json',
   './images/favicon-32.png',

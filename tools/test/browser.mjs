@@ -2120,6 +2120,22 @@ console.log('\n[backup reminder]');
   check('no reminder with no transactions', !(await banner()));
 }
 
+// ── Form 8949-style capital gains ────────────────────────────────────────────
+console.log('\n[capital gains (Form 8949)]');
+{
+  await seed({ 'btc-wallets': [{ ...WALLETS[0], lotMethod: 'FIFO' }, WALLETS[1]], 'btc-tx-v2': [
+    tx({ date:'2023-01-10', amount:'0.5', price:'20000', totalUsd:'10000' }),
+    tx({ date:'2025-03-01', amount:'0.5', price:'80000', totalUsd:'40000' }),
+    tx({ date:'2025-04-01', type:'Transfer', wallet:'Kraken', wallet2:'Ledger', amount:'0.2', price:'', totalUsd:'' }),
+    tx({ date:'2025-06-01', type:'Sell', amount:'0.6', price:'100000', totalUsd:'60000' }),
+  ] });
+  await reload(); await openSettingsTab('Export'); await wait(300);
+  const row = await evaluate(`return document.querySelector('[data-gains-year="2025"]')?.innerText || '';`);
+  check('Export lists 2025 with short- and long-term results',
+    /Short-term: \$6,000\.00 on \$30,000\.00 proceeds \(1 row\)/.test(row) && /Long-term: \$24,000\.00 on \$30,000\.00 proceeds \(1 row\)/.test(row), row);
+  check('the internal transfer is not a sale, and 2023 has no sales', !(await evaluate(`return !!document.querySelector('[data-gains-year="2023"]');`)));
+}
+
 // ── nothing loads from a CDN or Google Fonts ─────────────────────────────────
 console.log('\n[self-hosted assets]');
 {
@@ -2152,6 +2168,32 @@ if (!process.env.SATLEDGER_PAGE || process.env.SATLEDGER_PAGE === 'app.html') {
   } finally {
     writeFileSync(versionPath, original);
   }
+}
+
+// ── static pages run under a CSP with no inline scripts ──────────────────────
+console.log('\n[static pages]');
+{
+  await send('Page.addScriptToEvaluateOnNewDocument', { source:
+    "document.addEventListener('securitypolicyviolation', e => (window.__csp = window.__csp || []).push(e.violatedDirective + ' ' + e.blockedURI));" });
+  const go = async (path) => { await send('Page.navigate', { url: 'http://localhost:8791' + path }); await wait(1200); };
+  await evaluate(`localStorage.clear(); localStorage.setItem('btc-theme', 'light'); return 1;`);
+  await go('/index.html');
+  check('landing page stays put for a new visitor', /\/(index\.html)?$/.test(await evaluate(`return location.pathname;`)));
+  check('landing page theme comes from the saved choice', (await evaluate(`return document.documentElement.dataset.theme;`)) === 'light');
+  await evaluate(`document.querySelector('[data-theme-toggle]').click(); return 1;`);
+  check('the theme button works without an inline handler',
+    (await evaluate(`return document.documentElement.dataset.theme + '/' + localStorage.getItem('btc-theme');`)) === 'dark/dark');
+  check('landing page CSP allows no inline script', /script-src 'self' https:\/\/static\.cloudflareinsights\.com;/.test(
+    await evaluate(`return document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;`)));
+  check('no CSP violation on the landing page', JSON.stringify(await evaluate(`return window.__csp || [];`)) === '[]', await evaluate(`return JSON.stringify(window.__csp || []);`));
+  for (const p of ['/privacy.html', '/terms.html']) {
+    await go(p);
+    check(`${p} gets its theme from the external script, with no CSP violation`,
+      (await evaluate(`return document.documentElement.dataset.theme;`)) === 'dark' && JSON.stringify(await evaluate(`return window.__csp || [];`)) === '[]');
+  }
+  await evaluate(`localStorage.setItem('btc-wallets', '[]'); return 1;`);
+  await go('/index.html'); await wait(1500);
+  check('a returning visitor is sent to the app', /app/.test(await evaluate(`return location.pathname;`)));
 }
 
 // Offline price failures are expected in CI — they are warnings now, not errors

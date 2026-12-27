@@ -5,7 +5,7 @@ const H = loadAppHelpers(['buildLots','isLongTerm','lotMethodFor','compareTx','m
   'txWalletDeltas','toSatsInt','backfillRewardUsd','harvestLots','harvestCsv','harvestSummaryAll','harvestSummaryCsv',
   'lotMethodHistoryOf','appendLotMethodHistory','lotMethodAt','lotMethodSince',
   'needsLotRecord','lotRecordFor','lotRecordsFor','compareLotRecord','latestLotRecord','withLotRecord','isLotRecordTimely','lotRecordAudit','lotRecordsCsv',
-  'txLoggedAt','txLoggedLag']);
+  'txLoggedAt','txLoggedLag','form8949Report','form8949Csv','F8949_COLUMNS']);
 
 let pass = 0, fail = 0;
 const eq = (actual, expected, name) => {
@@ -398,6 +398,60 @@ const lotsIn = (r, w) => r.lots.filter(l => l.wallet === w).sort((a, b) => a.ord
     'other id shapes and implausible times decode to nothing');
   const csvLogged = H.lotRecordsCsv([b1, b2, logged], H.lotRecordAudit([b1, b2, logged], { methodFor }), {}).split('\r\n')[2].slice(1, -1).split('","');
   eq([csvLogged[1], csvLogged[2]], ['2026-11-12 15:35:00', '35 min after'], 'records CSV carries when the row was logged');
+}
+
+// ── Form 8949-style report ──────────────────────────────────────────────────
+{
+  const fifo = () => 'FIFO';
+  const txs = [
+    buy('2023-01-10T12:00:00.000Z', 'A', '0.5', 10000),                  // $20k/BTC, long-term by 2025
+    buy('2025-03-01T12:00:00.000Z', 'A', '0.5', 40000, { fee: '10' }),   // $80k/BTC + $10 fee
+    xfer('2025-04-01T12:00:00.000Z', 'A', 'B', '0.2', '0'),               // internal move, never a sale
+    sell('2025-06-01T12:00:00.000Z', 'A', '0.6', 60000, { fee: '6' }),    // FIFO: 0.3 old (A kept 0.3 after move) + 0.3 new
+    sell('2025-07-01T12:00:00.000Z', 'B', '0.2', 20000),                  // the moved 2023 coins: long-term
+  ];
+  const r = H.form8949Report(txs, { methodFor: fifo, year: 2025 });
+  eq(r.rows.map(x => [x.longTerm, x.dateAcquired, x.dateSold, x.sats]), [
+    [false, '03/01/2025', '06/01/2025', 30000000],
+    [true, '01/10/2023', '06/01/2025', 30000000],
+    [true, '01/10/2023', '07/01/2025', 20000000],
+  ], 'one row per lot per sale, short-term first, transferred lots keep their acquisition date');
+  const sale1 = r.rows.filter(x => x.dateSold === '06/01/2025');
+  eq(sale1.reduce((n, x) => n + x.proceedsCents, 0), 5999400, 'a sale\'s rows add up to its net proceeds exactly (total − fee)');
+  eq(sale1.map(x => x.basisCents), [2400600, 600000], 'basis from the lot, purchase fee included, split by sats');
+  eq(r.rows.every(x => x.gainCents === x.proceedsCents - x.basisCents), true, 'gain = proceeds − basis on every row');
+  eq([r.shortTerm.count, r.longTerm.count, r.longTerm.gainCents], [1, 2, 2999700 - 600000 + 2000000 - 400000], 'part totals');
+  eq(r.rows.some(x => x.wallet === 'B' && x.dateSold === '04/01/2025'), false, 'the internal transfer is not a row');
+
+  // Odd cents: three equal lots sharing $100.00 → 33.34 + 33.33 + 33.33
+  const odd = H.form8949Report([buy('2025-01-01T12:00:00.000Z', 'A', '0.1', 1), buy('2025-01-02T12:00:00.000Z', 'A', '0.1', 1),
+    buy('2025-01-03T12:00:00.000Z', 'A', '0.1', 1), sell('2025-02-01T12:00:00.000Z', 'A', '0.3', 100)], { methodFor: fifo });
+  eq(odd.rows.map(x => x.proceedsCents), [3334, 3333, 3333], 'remainder cents go to the largest fraction, first row on ties');
+
+  // Excluded sale, oversell, no-basis inflow, estimated reward, fees and sends
+  const mixed = H.form8949Report([
+    xfer('2025-01-01T12:00:00.000Z', '', 'A', '0.1', '0'),                                   // inflow, unknown basis
+    reward('2025-01-02T12:00:00.000Z', 'A', '0.1', { usdValueAtReceipt: '5000', usdValueSource: 'estimated_backfill' }),
+    sell('2025-02-01T12:00:00.000Z', 'A', '0.3', 30000),                                     // 0.1 sats over the tracked lots
+    buy('2025-03-01T12:00:00.000Z', 'A', '1', 50000),
+    sell('2025-03-02T12:00:00.000Z', 'A', '0.1', 5000, { excludeStats: true }),
+    xfer('2025-03-03T12:00:00.000Z', 'A', '', '0.1', '0.0001'),                              // send out + its fee
+  ], { methodFor: fifo });
+  eq(mixed.rows.length, 3, 'inflow, reward and the shortfall each get a row');
+  eq(mixed.rows.filter(x => x.noBasis).length, 2, 'the inflow and the shortfall have no basis');
+  eq(mixed.rows.find(x => x.shortfall)?.dateAcquired, 'UNKNOWN', 'an oversold amount still reports its proceeds, acquisition unknown');
+  eq(mixed.rows.reduce((n, x) => n + x.proceedsCents, 0), 3000000, '…so the sale\'s proceeds are all reported');
+  eq(mixed.rows.find(x => x.estimated)?.basisCents, 500000, 'an estimated reward basis is used and flagged');
+  eq([mixed.notes.excludedSales, mixed.notes.sentOut, mixed.notes.feeDisposals, mixed.notes.shortfallRows, mixed.notes.noBasisRows, mixed.notes.estimatedRows],
+    [1, 1, 1, 1, 1, 1], 'excluded sales, sends and BTC fees are counted, not reported');
+  eq(H.form8949Report(txs, { methodFor: fifo, year: 2024 }).rows, [], 'year filter by the sale\'s UTC date');
+  eq(r.years, ['2025'], 'years with sales');
+
+  const csv = H.form8949Csv(r, { year: 2025, generatedAtMs: Date.parse('2026-01-02T03:04:05Z') }).split('\r\n');
+  eq(csv[1], H.F8949_COLUMNS.map(c => `"${c}"`).join(','), 'column header in Form 8949 order');
+  eq(csv[2].split(',').slice(0, 9), ['"0.30000000 BTC"', '"03/01/2025"', '"06/01/2025"', '"29997.00"', '"24006.00"', '""', '""', '"5991.00"', '"Short-term"'], 'a row as written');
+  const loss = H.form8949Csv(H.form8949Report([buy('2025-01-01T12:00:00.000Z', '=A', '1', 100), sell('2025-02-01T12:00:00.000Z', '=A', '1', 40)]), {}).split('\r\n')[2];
+  ok(loss.includes('"-60.00"') && loss.includes('"\'=A"'), 'a loss is negative; a formula-like wallet name is defused');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

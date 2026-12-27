@@ -12,6 +12,11 @@
 //
 // Skips cleanly (exit 0) if no Chrome/Edge is installed. A skip is not a pass.
 import { launch, createChecks, findChrome } from './lib/harness.mjs';
+import { loadAppHelpers } from '../lib/app-helpers.mjs';
+
+// The app's own sync crypto, to build and open envelopes the way another device would
+globalThis.crypto ??= (await import('node:crypto')).webcrypto;
+const C = loadAppHelpers(['makeSyncKey', 'encryptSyncPayload', 'decryptSyncPayload', 'isSyncEnvelope']);
 
 if (!(await findChrome())) {
   console.log('No Chrome/Edge found — skipping Drive sync tests. Set CHROME_PATH to enable them.');
@@ -27,8 +32,13 @@ const { check, report } = createChecks();
 const FILE = 'btc-tracker-data.json';
 const drive = { file: null, rev: 0, log: [], fail: null, hold: null };
 const stampRev = () => new Date(Date.UTC(2026, 0, 1) + ++drive.rev * 60000).toISOString();
-const putFile = content => { drive.file = { id: 'file1', modifiedTime: stampRev(), content }; return drive.file.modifiedTime; };
+// appProperties survive a content upload, as on Drive; a metadata update merges them (null deletes)
+const putFile = (content, appProperties) => {
+  drive.file = { id: 'file1', modifiedTime: stampRev(), content, appProperties: appProperties ?? drive.file?.appProperties ?? {} };
+  return drive.file.modifiedTime;
+};
 const kindOf = (method, u) => u.pathname.endsWith('/about') ? 'about'
+  : method === 'PATCH' && !u.pathname.startsWith('/upload/') ? 'meta'
   : method === 'PATCH' ? 'update' : method === 'POST' ? 'create'
   : u.searchParams.get('alt') === 'media' ? 'read' : 'list';
 const writes = () => drive.log.filter(r => r.kind === 'update' || r.kind === 'create');
@@ -53,12 +63,23 @@ on('Fetch.requestPaused', async p => {
   const status = drive.fail ? drive.fail(kind, entry) : 0;
   if (status) { answer(p.requestId, status, { error: { code: status } }); return; }
   if (kind === 'about') { answer(p.requestId, 200, { user: { emailAddress: 'tester@example.com', displayName: 'Tester' } }); return; }
-  if (kind === 'list') { answer(p.requestId, 200, { files: drive.file ? [{ id: drive.file.id, name: FILE, modifiedTime: drive.file.modifiedTime }] : [] }); return; }
+  if (kind === 'list') { answer(p.requestId, 200, { files: drive.file ? [{ id: drive.file.id, name: FILE, modifiedTime: drive.file.modifiedTime, appProperties: drive.file.appProperties }] : [] }); return; }
+  if (kind === 'meta') {
+    entry.meta = JSON.parse(raw);
+    const props = { ...drive.file.appProperties };
+    for (const [k, v] of Object.entries(entry.meta.appProperties || {})) { if (v === null) delete props[k]; else props[k] = v; }
+    drive.file.appProperties = props;
+    drive.file.modifiedTime = stampRev(); // assume the worst: a metadata change moves the revision
+    answer(p.requestId, 200, { id: drive.file.id, modifiedTime: drive.file.modifiedTime });
+    return;
+  }
   if (kind === 'read') { answer(p.requestId, drive.file ? 200 : 404, drive.file ? drive.file.content : {}); return; }
   // The multipart create carries the metadata part first and the document second.
   entry.body = JSON.parse(kind === 'update' ? raw : raw.split('\r\n\r\n')[2].split('\r\n--')[0]);
   if (kind === 'create') entry.meta = JSON.parse(raw.split('\r\n\r\n')[1].split('\r\n--')[0]);
-  putFile(entry.body);
+  if (kind === 'create') drive.file = null;
+  putFile(entry.body, kind === 'create' ? (entry.meta.appProperties || {}) : undefined);
+  entry.raw = raw;
   answer(p.requestId, 200, { id: drive.file.id, modifiedTime: drive.file.modifiedTime });
 });
 await send('Network.enable');
@@ -95,11 +116,11 @@ const waitFor = async (js, ms = 8000) => {
 const navigate = async (path, ready) => { await send('Page.navigate', { url: `http://localhost:${PORT}/${path}` }); await waitFor(ready); };
 // Each scenario starts from a plain same-origin page, so the previous app instance is gone (and
 // its page-hide push with it) before storage and the fake Drive are replaced.
-const boot = async ({ local = {}, file = null, seen = false, dirty = false, enabled = true, grant = 'allow', fail = null, hash = 'wallets' }) => {
+const boot = async ({ local = {}, file = null, fileProps = {}, seen = false, dirty = false, enabled = true, grant = 'allow', fail = null, hash = 'wallets' }) => {
   await navigate('version.json', `return location.pathname === '/version.json' && document.readyState === 'complete';`);
   await wait(100);
   Object.assign(drive, { file: null, log: [], fail });
-  const mtime = file ? putFile(file) : null;
+  const mtime = file ? putFile(file, fileProps) : null;
   const store = {
     'btc-wallets': JSON.stringify(wallets()), 'btc-tx-v2': '[]', 'btc-sync-user': JSON.stringify({ email: 'tester@example.com', name: 'Tester' }), 'test-grant': grant,
     ...(enabled ? { 'btc-sync-enabled': 'true' } : {}),
@@ -272,6 +293,92 @@ console.log('\n[disconnect]');
   const s = await state();
   check('Disconnect works after the token has lapsed', s.enabled === null && await evaluate(`return !GDriveSync.hasSession() && !sessionStorage.getItem('btc-gtoken') && !localStorage.getItem('btc-gdrive-fileid');`), brief(s));
   check('it keeps the seen revision and the unsynced marker, so reconnecting can detect a conflict', s.seen === before.seen && !!s.seen && s.pending === 'x', brief(s));
+}
+
+// ── end-to-end encryption of the Drive copy ──────────────────────────────────
+console.log('\n[encrypted sync]');
+{
+  const PASS = 'correct horse battery';
+  const setInput = (sel, value) => evaluate(`const el = document.querySelector(${JSON.stringify(sel)}); if(!el) return false;
+    const proto = el.type === 'checkbox' ? 'checked' : 'value';
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, proto).set.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event(el.type === 'checkbox' ? 'click' : 'input', { bubbles: true })); return true;`);
+  const encState = () => evaluate(`return document.querySelector('[data-sync-encryption]')?.dataset.syncEncryption || '';`);
+  const storedKey = () => evaluate(`return JSON.parse(localStorage.getItem('btc-sync-key') || 'null');`);
+  const open = async () => C.decryptSyncPayload(drive.file.content, await storedKey());
+
+  // Turning it on
+  await boot({ local: localData(['a', 'b'], NEW), file: remoteDoc(['a', 'b'], NEW), seen: true, hash: 'settings' });
+  await until(saw('read')); await waitFor(`return !!document.querySelector('[data-sync-encryption="off"]');`); await settle();
+  drive.log.length = 0;
+  await click('/^Encrypt…$/');
+  await waitFor(`return !!document.getElementById('sync-new-pass');`);
+  await setInput('#sync-new-pass', PASS); await setInput('#sync-new-pass2', PASS);
+  await evaluate(`document.querySelector('[data-sync-encryption] input[type=checkbox]').click(); return 1;`);
+  await click('/^Encrypt Drive copy$/');
+  await until(() => drive.log.some(r => r.kind === 'meta'), 15000); await settle();
+  let s = await state();
+  const written = writes()[0];
+  check('turning encryption on rewrites Drive as an envelope with no plaintext in it',
+    C.isSyncEnvelope(drive.file.content) && !/"a"|"b"|Kraken|lastModified/.test(written?.raw || 'x'), brief(s));
+  check('…marks the file encrypted, keeps the key here and records the revision',
+    drive.file.appProperties.enc === '1' && !!(await storedKey()) && s.seen === drive.file.modifiedTime && !s.pending && (await encState()) === 'on', brief(s));
+  check('…and the envelope opens with the key to the same data', idsOf(await open()) === 'a,b');
+  await evaluate(`location.hash = '#wallets'; return 1;`); await wait(300); drive.log.length = 0;
+  await archive();
+  await until(() => writes().length > 0); await settle();
+  check('later edits are pushed encrypted too', C.isSyncEnvelope(drive.file.content) && (await open()).wallets[0].archived === true
+    && !drive.log.some(r => r.kind === 'meta'), brief(await state()));
+
+  // A device without the key
+  const key = await C.makeSyncKey(PASS, { iterations: 1000 });
+  const sealed = async doc => C.encryptSyncPayload(doc, key);
+  await boot({ local: localData(['a', 'mine'], NEW), file: await sealed(remoteDoc(['a', 'theirs'], NEW)), fileProps: { enc: '1' }, seen: true, dirty: true, hash: 'settings' });
+  await until(saw('read')); await waitFor(`return !!document.querySelector('[data-sync-encryption="locked"]');`); await settle();
+  s = await state();
+  check('a device without the key writes nothing, keeps its data and its unsynced marker, and asks for the passphrase',
+    writes().length === 0 && s.ids === 'a,mine' && !!s.pending && (await encState()) === 'locked', brief(s));
+  await evaluate(`location.hash = '#wallets'; return 1;`); await wait(300);
+  await archive(); await wait(2200);
+  check('…an edit made while locked is kept here and not pushed', writes().length === 0 && (await state()).archived, brief(await state()));
+  await evaluate(`location.hash = '#settings'; return 1;`); await waitFor(`return !!document.getElementById('sync-unlock-pass');`);
+  await click('/^Force Push$/'); await waitFor(`return !!document.querySelector('.modal[role=dialog]');`);
+  await click('/^Overwrite Drive$/'); await settle(); await settle();
+  check('…even Force Push cannot replace the encrypted copy with a plain one', writes().length === 0 && C.isSyncEnvelope(drive.file.content), brief(await state()));
+  await setInput('#sync-unlock-pass', 'not it'); await click('/^Unlock$/');
+  await waitFor(`return /does not open/.test(document.querySelector('.toast')?.textContent || '');`, 15000);
+  check('a wrong passphrase is refused and nothing is stored', !(await storedKey()) && writes().length === 0);
+  await setInput('#sync-unlock-pass', PASS); await click('/^Unlock$/');
+  await until(() => writes().length > 0, 20000); await settle();   // reload → launch reconcile with the key
+  s = await state();
+  check('the right passphrase unlocks: after the reload the unsynced edit is sent, encrypted', C.isSyncEnvelope(drive.file.content)
+    && idsOf(await C.decryptSyncPayload(drive.file.content, key)) === 'a,mine' && !s.pending && !!(await storedKey()), brief(s));
+
+  // Another device turns encryption on while this one is open
+  await boot({ local: localData(['a'], NEW), file: remoteDoc(['a'], NEW), seen: true });
+  await until(saw('read')); await settle(); drive.log.length = 0;
+  putFile(await sealed(remoteDoc(['a', 'theirs'], FUTURE)), { enc: '1' });
+  await archive();
+  await waitFor(`return /encrypted/.test(document.querySelector('.toast')?.textContent || '');`); await settle();
+  s = await state();
+  check('a push onto a copy another device just encrypted is refused, never written in the clear', writes().length === 0 && C.isSyncEnvelope(drive.file.content) && !!s.pending, brief(s));
+
+  // Another device turned it off
+  await boot({ local: { ...localData(['a'], OLD), 'btc-sync-key': JSON.stringify(key) }, file: remoteDoc(['a', 'b'], NEW), seen: 'an older revision' });
+  await until(saw('read')); await settle();
+  s = await state();
+  check('a device with the key follows a Drive copy that is plain again: key dropped, data taken', !(await storedKey()) && s.ids === 'a,b' && writes().length === 0, brief(s));
+
+  // Turning it off here
+  await boot({ local: { ...localData(['a'], NEW), 'btc-sync-key': JSON.stringify(key) }, file: await sealed(remoteDoc(['a'], NEW)), fileProps: { enc: '1' }, seen: true, hash: 'settings' });
+  await until(saw('read')); await waitFor(`return !!document.querySelector('[data-sync-encryption="on"]');`); await settle();
+  drive.log.length = 0;
+  await click('/^Turn off…$/'); await waitFor(`return !!document.querySelector('.modal[role=dialog]');`);
+  await click('/^Stop encrypting$/');
+  await until(() => drive.log.some(r => r.kind === 'meta')); await settle();
+  s = await state();
+  check('turning it off writes the plain payload, clears the flag and forgets the key',
+    idsOf(drive.file.content) === 'a' && !drive.file.appProperties.enc && !(await storedKey()) && s.seen === drive.file.modifiedTime && (await encState()) === 'off', brief(s));
 }
 
 // Errors the app logs for the failures injected above are expected; an uncaught one is not.

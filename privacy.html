@@ -5,17 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="SatLedger Privacy Policy">
   <title>SatLedger Privacy Policy</title>
-  <script>
-    (function() {
-      try {
-        var stored = localStorage.getItem('btc-theme');
-        var theme = stored || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-        document.documentElement.setAttribute('data-theme', theme);
-      } catch (err) {
-        document.documentElement.setAttribute('data-theme', 'light');
-      }
-    })();
-  </script>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <script src="js/theme.js"></script>
   <style>
     :root {
       --bg-primary: #fafafa;
@@ -179,7 +170,7 @@
         <div class="legal-title">Privacy Policy</div>
         <div class="legal-summary">SatLedger is designed to keep your portfolio data under your control. This policy explains what data the app stores, when data leaves your browser, and what third-party services are involved.</div>
         <div class="legal-meta">
-          <div class="legal-meta-chip">Last updated December 4, 2026</div>
+          <div class="legal-meta-chip">Last updated December 27, 2026</div>
           <div class="legal-meta-chip">Core app data stays in your browser</div>
           <div class="legal-meta-chip">Google Drive sync is optional</div>
         </div>
@@ -214,6 +205,7 @@
       <div class="legal-card">
         <h2>Inheritance Vault</h2>
         <p>The inheritance vault is intended to store sensitive notes in encrypted form. Vault encryption and decryption happen in your browser using the passphrase you provide. SatLedger is not designed to know or recover that passphrase for you.</p>
+        <p>You can also turn on end-to-end encryption of the Drive copy in Settings → Cloud Sync. Your transactions, wallets and settings are then encrypted in your browser with a key derived from a passphrase only you know (AES-256-GCM, PBKDF2-SHA256), and Google stores only ciphertext. Each device keeps that key in its own browser storage; it is never sent anywhere. Copies Google kept from before you turned it on stay unencrypted until Drive discards them. If you forget the passphrase, the Drive copy cannot be read by anyone, including us.</p>
         <p>If you sync the vault through Google Drive, the encrypted vault data may be included in your backup file, but it remains encrypted ciphertext unless someone also has the correct passphrase.</p>
       </div>
       <div class="legal-card">

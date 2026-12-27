@@ -108,12 +108,16 @@ Recommendations from the second full-project review. `[x]` done, `[ ]` open.
   The Backup card no longer calls the file "encrypted": only the vault inside it is
 
 ## Security / privacy
-- [ ] Optional end-to-end encryption of the Drive payload (sync passphrase, reuse the vault crypto)
+- [x] Optional end-to-end encryption of the Drive copy (6.4): sync passphrase, envelope + `appProperties.enc`,
+  locked devices never read or write, `npm run test:drive` covers on/off/locked/unlock/follow
+- [ ] Replace the Drive file when turning encryption on, so Drive's older plaintext revisions go too
+- [ ] Change the sync passphrase in one step (today: turn off, then on)
 - [x] Self-host fonts (`vendor/fonts/`); no request to Google Fonts on any page
 - [x] Self-host React (`vendor/`); the build checks each vendored script against its integrity
   attribute and refuses any third-party `<script src>`
 - [x] `Strict-Transport-Security` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`
-- [ ] Landing page (`index.html`) CSP still allows `'unsafe-inline'` scripts
+- [x] Landing, privacy and terms pages: scripts moved to `js/theme.js` and `js/landing.js`, CSP
+  `script-src 'self'` (no inline scripts) on all three
 - [ ] Optional app lock (passcode + idle lock) for shared computers
 
 ## UI / UX
@@ -124,7 +128,7 @@ Recommendations from the second full-project review. `[x]` done, `[ ]` open.
 - [ ] Bulk select / delete / move / exclude on Transactions
 
 ## Features
-- [ ] Form 8949-style export
+- [x] Form 8949-style export (6.4): Settings → Export → Capital Gains, one CSV row per lot per sale
 - [ ] Printable year-end tax summary
 - [ ] Opt-in on-chain balance check (address / xpub) for reconciliation
 - [ ] Currencies other than USD

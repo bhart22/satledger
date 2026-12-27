@@ -145,7 +145,7 @@ may reach IndexedDB, a request, the URL or a new storage key — the browser tes
 
 `localStorage` is primary (`btc-tx-v2`, `btc-wallets`, `btc-settings`, `btc-vault`,
 `btc-last-modified`, plus sync bookkeeping `btc-pending-push`, `btc-drive-seen-mtime`,
-`btc-presync-backup`). Writes go through `safeSetItem` (quota-aware). The Drive token is in
+`btc-presync-backup`, and device-only `btc-sync-key`, `btc-last-backup`, `btc-backup-snooze`). Writes go through `safeSetItem` (quota-aware). The Drive token is in
 `sessionStorage` and honours Google's ~1h `expires_in`, so it is always absent on a fresh launch.
 
 Sync has a history of silent data loss; keep these invariants when touching it, and run
@@ -162,6 +162,12 @@ Sync has a history of silent data loss; keep these invariants when touching it, 
 - `pagehide`/`visibilitychange` pushes use `{urgent:true}` (keepalive, no `findFile` round-trip).
 - View-only preferences are excluded from sync comparisons (`withoutViewSettings`).
 - Sign-out keeps `btc-drive-seen-mtime` and `btc-pending-push`.
+- Optional end-to-end encryption (helper region, "Encrypted Drive sync"): the Drive file then holds an
+  envelope, and `appProperties.enc = '1'` says so in its metadata. GDriveSync sees only a codec the App
+  installs. A device without the key gets `sync_locked` from pull and push and must neither read nor
+  write (`syncHoldRef`); push refuses to replace an encrypted copy with a plain one unless
+  `allowPlaintext` (the deliberate "turn off"). A device holding a key that pulls plain content drops
+  the key. The key (`btc-sync-key`) is never synced, backed up or exported.
 
 ## Hosting and service worker
 

@@ -54,6 +54,13 @@
       tokenExpiry: null,
       fileId: null,
       modifiedTime: null, // Drive's server-side revision marker for the synced file
+      // Whether the Drive file says it holds an encrypted envelope (appProperties.enc), as of
+      // the last findFile. null = not looked yet this session.
+      remoteEncrypted: null,
+      // Set by the App: { encrypting(): bool, encode(payload) → envelope, decode(envelope) → payload,
+      // onPlaintext() }. See "Encrypted Drive sync" in the helper region. This module never
+      // sees a key; without a codec it can only read and write plain payloads.
+      codec: null,
       _initPromise: null,
       
       // Google's sign-in script can't carry SRI and runs with full page privileges, so it is
@@ -192,7 +199,7 @@
           try { this.fileId = localStorage.getItem('btc-gdrive-fileid') || null; } catch {}
         }
         const r = await this._fetch(
-          `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name%3D'${GDRIVE_FILENAME}'&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime)`
+          `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name%3D'${GDRIVE_FILENAME}'&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime,appProperties)`
         );
         // A 403/429/5xx body has no `files`, which used to read as "no file on Drive" — the
         // caller then created a duplicate file, or pushed local over data it never saw.
@@ -205,11 +212,13 @@
           // Drive's own modifiedTime is monotonic per file and immune to client clock skew —
           // unlike the lastModified string each device stamps for itself.
           this.modifiedTime = data.files[0].modifiedTime || null;
+          this.remoteEncrypted = !!(data.files[0].appProperties && data.files[0].appProperties.enc === '1');
           localStorage.setItem('btc-gdrive-fileid', this.fileId);
           return data.files[0];
         }
         this.fileId = null;
         this.modifiedTime = null;
+        this.remoteEncrypted = false;
         localStorage.removeItem('btc-gdrive-fileid');
         return null;
       },
@@ -223,7 +232,19 @@
           `https://www.googleapis.com/drive/v3/files/${this.fileId}?alt=media`
         );
         if(!r.ok) { console.error('[GDrive] pull failed:', r.status); if(DEBUG) console.error(await r.text()); throw driveUnreachable(r.status); }
-        const data = await r.json();
+        let data = await r.json();
+        // An encrypted envelope is opened by the codec, which throws sync_locked when this
+        // device has no key (or the wrong one) — the caller must then stop: nothing was read.
+        if(data && data.format === 'satledger-encrypted-sync') {
+          this.remoteEncrypted = true;
+          if(!this.codec) { const e = new Error('sync_locked'); e.code = 'sync_locked'; throw e; }
+          data = await this.codec.decode(data);
+        } else if(data && typeof data === 'object' && this.codec && this.codec.encrypting()) {
+          // Plain content while this device encrypts: another device turned encryption off.
+          // Follow the Drive copy rather than silently turning it back on.
+          this.remoteEncrypted = false;
+          this.codec.onPlaintext();
+        }
         dlog('[GDrive] pull: got data with', data?.transactions?.length, 'transactions');
         // Remember which server revision this content came from
         if(data && typeof data === 'object') data._driveModifiedTime = this.modifiedTime;
@@ -246,12 +267,20 @@
       async push(data, expectedModifiedTime, opts={}) {
         const urgent = !!opts.urgent;
         await this.ensureToken();
-        const body = JSON.stringify(data);
         dlog('[GDrive] push:', data?.transactions?.length, 'transactions', data?.vault ? 'with vault' : 'without vault', urgent ? '(urgent)' : '');
 
         // Search for the existing file first (also refreshes modifiedTime). Skipped for an
         // urgent push that already knows the fileId.
         if(!urgent || !this.fileId) await this.findFile();
+
+        // Never replace an encrypted Drive copy with a plain one, unless this push is the
+        // deliberate "stop encrypting" (opts.allowPlaintext). A device without the key would
+        // otherwise publish everything in the clear and overwrite data it could not read.
+        const encrypt = !!(this.codec && this.codec.encrypting());
+        if(!encrypt && this.remoteEncrypted && !opts.allowPlaintext) {
+          const e = new Error('sync_locked'); e.code = 'sync_locked'; throw e;
+        }
+        const body = JSON.stringify(encrypt ? await this.codec.encode(data) : data);
 
         if(this.fileId) {
           if(expectedModifiedTime && this.modifiedTime && this.modifiedTime !== expectedModifiedTime) {
@@ -277,13 +306,32 @@
           // Storing an empty revision would switch off conflict detection for the next push.
           // Read it back instead; if even that fails, leave the previous marker in place.
           if(!this.modifiedTime) { try { await this.findFile(); } catch {} }
+          // Record in the file's metadata whether it is encrypted, so a device that hasn't read
+          // the content yet (the push check above) knows. A content upload keeps existing
+          // appProperties, so this runs only when the state changes. Skipped while the page is
+          // being torn down; the next push catches up, since remoteEncrypted still disagrees.
+          if(!urgent && encrypt !== !!this.remoteEncrypted) {
+            const m = await this._fetch(
+              `https://www.googleapis.com/drive/v3/files/${this.fileId}?fields=id,modifiedTime`,
+              { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appProperties: { enc: encrypt ? '1' : null } }) }
+            );
+            // Not fatal: the content already landed (and may be encrypted with a key the
+            // caller must then keep). remoteEncrypted stays stale, so the next push retries.
+            if(!m.ok) console.error('[GDrive] metadata update failed:', m.status);
+            else {
+              const mres = await m.json().catch(() => null);
+              this.remoteEncrypted = encrypt;
+              if(mres?.modifiedTime) this.modifiedTime = mres.modifiedTime;
+              else { try { await this.findFile(); } catch {} }
+            }
+          }
         } else {
           dlog('[GDrive] push: creating new file');
           const boundary = 'btc_boundary_' + Date.now();
           const multipart =
             '--' + boundary + '\r\n' +
             'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
-            JSON.stringify({ name: GDRIVE_FILENAME, parents: ['appDataFolder'] }) + '\r\n' +
+            JSON.stringify({ name: GDRIVE_FILENAME, parents: ['appDataFolder'], ...(encrypt ? { appProperties: { enc: '1' } } : {}) }) + '\r\n' +
             '--' + boundary + '\r\n' +
             'Content-Type: application/json\r\n\r\n' +
             body + '\r\n' +
@@ -296,6 +344,7 @@
           const res = await r.json();
           this.fileId = res.id;
           this.modifiedTime = res.modifiedTime || null;
+          this.remoteEncrypted = encrypt;
           localStorage.setItem('btc-gdrive-fileid', this.fileId);
           dlog('[GDrive] push: created file', this.fileId);
         }
@@ -318,6 +367,7 @@
         this._clearToken();
         this.fileId = null;
         this.modifiedTime = null;
+        this.remoteEncrypted = null;
         try { localStorage.removeItem('btc-gdrive-fileid'); } catch {}
       },
       
@@ -705,6 +755,7 @@
     .form-group { display:flex; flex-direction:column; gap:.375rem; }
     .form-group.full { grid-column:1/-1; }
     .form-label { font-size:.8125rem; font-weight:500; color:var(--text-secondary); }
+    .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
     .form-input, .form-select { padding:.5rem .75rem; border:1px solid var(--border-color); border-radius:8px; font-size:.875rem; font-family:'IBM Plex Sans',sans-serif; background:var(--bg-secondary); color:var(--text-primary); transition:border-color .15s; }
     .form-input[type=number] { font-family:'JetBrains Mono',monospace; }
     .form-input::placeholder { color:var(--text-tertiary); }
@@ -1239,7 +1290,7 @@ function useThrottledCallback(fn, delay) {
 // Two versions on purpose: APP_VERSION is what the UI shows, BACKUP_SCHEMA_VERSION is a
 // data contract read by importers. Collapsing them guarantees pain at the first real
 // migration. Keep APP_VERSION in sync with the footer in index.html.
-const APP_VERSION = '6.3';
+const APP_VERSION = '6.4';
 const BACKUP_SCHEMA_VERSION = 2;
 const HISTORICAL_PRICE_CACHE_KEY = 'btc-price-history-v1';
 // Earliest daily candle Coinbase Exchange has for BTC-USD (checked against the API).
@@ -2144,6 +2195,65 @@ async function decryptVaultData(vault, passphrase) {
     notes: parsed.notes||'',
   };
 }
+// ─── Encrypted Drive sync ──────────────────────────────────────────────────────────────
+// Optional end-to-end encryption of the Drive copy. The file then holds an envelope instead of
+// the payload, so Google stores ciphertext only. GDriveSync stays unaware of the format: the
+// App hands it a codec (encode/decode) built on these functions.
+//
+// The key is derived once per device from the sync passphrase (PBKDF2-SHA256, the vault's
+// iteration count) and kept in localStorage as `btc-sync-key` ({ v, salt, iterations, key }).
+// That is no weaker than what it protects: the ledger beside it in localStorage is plaintext,
+// and the threat here is the Drive copy, not this device. The key is never synced, backed up
+// or exported. Each push gets a fresh IV; the salt stays the one the passphrase was set with,
+// so every device holding the key can read every revision. The envelope's format string is
+// bound in as AES-GCM additional data.
+//
+// Errors carry a code: 'sync_locked' (no key, the wrong key, or a passphrase changed on
+// another device: ask for the passphrase) and 'sync_unreadable' (not an envelope this version
+// understands). `kdf` on a locked error is what an unlock must derive with.
+const SYNC_ENVELOPE_FORMAT = 'satledger-encrypted-sync';
+const syncError = (code, extra = {}) => Object.assign(new Error(code), { code }, extra);
+const isSyncEnvelope = d => !!d && typeof d === 'object' && d.format === SYNC_ENVELOPE_FORMAT;
+const syncKdfOf = env => {
+  const iterations = Math.floor(Number(env && env.kdf && env.kdf.iterations));
+  const salt = env && env.kdf && env.kdf.salt;
+  if(typeof salt !== 'string' || !salt || !(iterations >= 1000 && iterations <= VAULT_PBKDF2_MAX_ITERATIONS)) return null;
+  return { salt, iterations };
+};
+const normalizeSyncKey = rec => rec && typeof rec === 'object' && rec.v === 1 && typeof rec.salt === 'string' && rec.salt
+  && Number.isInteger(rec.iterations) && rec.iterations >= 1000 && rec.iterations <= VAULT_PBKDF2_MAX_ITERATIONS
+  && typeof rec.key === 'string' && rec.key.length >= 40 ? { v: 1, salt: rec.salt, iterations: rec.iterations, key: rec.key } : null;
+// A new key (fresh salt), or the key for an existing envelope's salt and iteration count
+const makeSyncKey = async (passphrase, { salt = null, iterations = VAULT_PBKDF2_ITERATIONS } = {}) => {
+  const saltBytes = salt ? fromBase64(salt) : crypto.getRandomValues(new Uint8Array(16));
+  const base = await crypto.subtle.importKey('raw', encoder.encode(String(passphrase)), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name:'PBKDF2', salt: saltBytes, iterations, hash:'SHA-256' }, base, 256));
+  return { v: 1, salt: toBase64(saltBytes), iterations, key: toBase64(bits) };
+};
+const syncAesKey = rec => crypto.subtle.importKey('raw', fromBase64(rec.key), 'AES-GCM', false, ['encrypt', 'decrypt']);
+const encryptSyncPayload = async (payload, rec) => {
+  const k = normalizeSyncKey(rec);
+  if(!k) throw syncError('sync_locked');
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name:'AES-GCM', iv, additionalData: encoder.encode(SYNC_ENVELOPE_FORMAT) },
+    await syncAesKey(k), encoder.encode(JSON.stringify(payload))));
+  return { format: SYNC_ENVELOPE_FORMAT, v: 1, kdf: { name:'PBKDF2', hash:'SHA-256', iterations: k.iterations, salt: k.salt },
+    cipher: { name:'AES-GCM', iv: toBase64(iv) }, data: toBase64(data) };
+};
+const decryptSyncPayload = async (env, rec) => {
+  const kdf = syncKdfOf(env);
+  if(!isSyncEnvelope(env) || env.v !== 1 || !kdf || typeof env.data !== 'string' || typeof env.cipher?.iv !== 'string') throw syncError('sync_unreadable');
+  const k = normalizeSyncKey(rec);
+  if(!k || k.salt !== kdf.salt || k.iterations !== kdf.iterations) throw syncError('sync_locked', { kdf });
+  let plain;
+  try {
+    plain = await crypto.subtle.decrypt({ name:'AES-GCM', iv: fromBase64(env.cipher.iv), additionalData: encoder.encode(SYNC_ENVELOPE_FORMAT) },
+      await syncAesKey(k), fromBase64(env.data));
+  } catch { throw syncError('sync_locked', { kdf }); }
+  const payload = JSON.parse(decoder.decode(plain));
+  if(!payload || typeof payload !== 'object' || isSyncEnvelope(payload)) throw syncError('sync_unreadable');
+  return payload;
+};
 const vaultSectionDefs = [
   { key:'overview', title:'Overview', placeholder:'Describe what this vault is for, what assets it covers, and the high-level intent.' },
   { key:'deviceLocations', title:'Device Locations', placeholder:'List which devices, hardware wallets, backup drives, safes, or locations matter.' },
@@ -2313,6 +2423,126 @@ const rewardIncomeByYear = transactions => {
     if(tx.usdValueSource === 'estimated_backfill') y.estimated++;
   }
   return [...years.values()].sort((a, b) => b.year.localeCompare(a.year));
+};
+// ─── Form 8949-style sales report ───────────────────────────────────────────────────
+// Every Sell, broken into the lots it closed, from the per-wallet lot engine (buildLots, each
+// wallet's own method) — the tax model, not the Dashboard's average-cost pool. One row per
+// lot per sale, in Form 8949's column order, short-term (Part I) and long-term (Part II)
+// apart. Pure and read-only: it never touches lotRecords or any stored value.
+//
+// Money is integer cents. A sale's net proceeds (total − USD fee) are split across its rows by
+// sats with the remainder cents handed out largest-fraction first, so the rows add up to the
+// sale exactly; each row's gain is its rounded proceeds minus its rounded basis, so the
+// columns add up too. Dates are the UTC day, the same day the CoinLedger export and the
+// tax-year buckets use.
+//
+// Not rows, but counted for the summary: sales excluded from stats (no proceeds on record),
+// network fees paid in BTC and transfers out with no destination (the app does not treat them
+// as sales), and internal moves (never a disposal). A sale that took more sats than the wallet
+// had tracked lots for gets a row with an unknown acquisition date and no basis, so its
+// proceeds are not lost; rows with no basis or an estimated basis are flagged.
+const F8949_COLUMNS = ['(a) Description of property','(b) Date acquired','(c) Date sold or disposed of','(d) Proceeds (sales price)','(e) Cost or other basis',
+  '(f) Code(s)','(g) Amount of adjustment','(h) Gain or (loss)','Term','Wallet','Sats','Lot type','Notes','Sale ID'];
+const form8949Report = (transactions, { prices = {}, methodFor = () => DEFAULT_LOT_METHOD, year = null } = {}) => {
+  const list = transactions || [];
+  const byId = new Map(list.map(t => [t && t.id, t]));
+  const { disposals, warnings } = buildLots(list, { prices, methodFor });
+  const yearOf = ms => new Date(ms).toISOString().slice(0, 4);
+  const day = ms => { const s = new Date(ms).toISOString(); return `${s.slice(5, 7)}/${s.slice(8, 10)}/${s.slice(0, 4)}`; };
+  const inYear = ms => !year || yearOf(ms) === String(year);
+  const notes = { excludedSales: 0, feeDisposals: 0, sentOut: 0, noBasisRows: 0, estimatedRows: 0, shortfallRows: 0 };
+  const years = new Set();
+  const excludedSeen = new Set();
+  // Group sell slices by sale, merging slices of the same lot (a lot is origin + acquired time)
+  const sales = new Map();
+  for(const d of disposals) {
+    if(d.kind === 'sell') {
+      years.add(yearOf(d.atMs));
+      if(!inYear(d.atMs)) continue;
+      if(d.proceedsUsd === null) { excludedSeen.add(d.txId); continue; }
+      if(!sales.has(d.txId)) sales.set(d.txId, { txId: d.txId, wallet: d.wallet, atMs: d.atMs, lots: new Map() });
+      const lots = sales.get(d.txId).lots;
+      const key = `${d.originTxId ?? ''}|${d.acquiredAt}`;
+      const e = lots.get(key);
+      if(e) { e.sats += d.sats; e.basisUsd += d.basisUsd; e.estimated = e.estimated || d.estimated; e.noBasis = e.noBasis || d.noBasis; continue; }
+      lots.set(key, { sats: d.sats, basisUsd: d.basisUsd, acquiredAt: d.acquiredAt, longTerm: d.longTerm, estimated: d.estimated, noBasis: d.noBasis, lotType: d.lotType || '' });
+    } else if(inYear(d.atMs)) {
+      if(d.kind === 'fee') notes.feeDisposals++;
+      else if(d.kind === 'out') notes.sentOut++;
+    }
+  }
+  // Sales whose every sat was a shortfall produce no slices; pick them up from the warnings
+  for(const w of warnings) {
+    const tx = byId.get(w.txId);
+    if(!tx || tx.type !== 'Sell') continue;
+    const at = txInstant(tx);
+    years.add(yearOf(at));
+    if(!inYear(at)) continue;
+    if(tx.excludeStats) { excludedSeen.add(tx.id); continue; }
+    if(!sales.has(tx.id)) sales.set(tx.id, { txId: tx.id, wallet: tx.wallet, atMs: at, lots: new Map() });
+    const lots = sales.get(tx.id).lots;
+    const e = lots.get('shortfall');
+    if(e) e.sats += w.shortfallSats;
+    else lots.set('shortfall', { sats: w.shortfallSats, basisUsd: 0, acquiredAt: null, longTerm: false, estimated: false, noBasis: true, shortfall: true, lotType: '' });
+  }
+  notes.excludedSales = excludedSeen.size;
+
+  const rows = [];
+  for(const sale of sales.values()) {
+    const tx = byId.get(sale.txId) || {};
+    const totalSats = [...sale.lots.values()].reduce((n, l) => n + l.sats, 0);
+    const netCents = Math.round((numOr(tx.totalUsd, numOr(tx.amount) * numOr(tx.price)) - numOr(tx.fee)) * 100);
+    // Largest-remainder split of the sale's proceeds by sats
+    const parts = [...sale.lots.values()].map((l, i) => {
+      const exact = totalSats > 0 ? netCents * l.sats / totalSats : 0;
+      return { l, i, cents: Math.floor(exact), frac: exact - Math.floor(exact) };
+    });
+    let left = netCents - parts.reduce((n, p) => n + p.cents, 0);
+    for(const p of [...parts].sort((a, b) => b.frac - a.frac || a.i - b.i)) { if(left <= 0) break; p.cents++; left--; }
+    for(const { l, cents } of parts) {
+      const basisCents = l.noBasis ? 0 : Math.round(l.basisUsd * 100);
+      const flags = [];
+      if(l.shortfall) { flags.push('More sold than the wallet\'s recorded lots: acquisition date and basis unknown'); notes.shortfallRows++; }
+      else if(l.noBasis) { flags.push('No cost basis on record'); notes.noBasisRows++; }
+      if(l.estimated && !l.noBasis) { flags.push('Estimated basis (reward valued at that day\'s close)'); notes.estimatedRows++; }
+      rows.push({
+        saleTxId: sale.txId, wallet: sale.wallet, soldAt: sale.atMs, acquiredAt: l.acquiredAt,
+        sats: l.sats, proceedsCents: cents, basisCents, gainCents: cents - basisCents,
+        longTerm: !!l.longTerm, lotType: l.lotType, noBasis: !!l.noBasis, estimated: !!l.estimated && !l.noBasis, shortfall: !!l.shortfall,
+        description: `${(l.sats / 1e8).toFixed(8)} BTC`,
+        dateAcquired: l.acquiredAt === null ? 'UNKNOWN' : day(l.acquiredAt), dateSold: day(sale.atMs),
+        notes: flags.join('; '),
+      });
+    }
+  }
+  rows.sort((a, b) => (a.longTerm - b.longTerm) || a.soldAt - b.soldAt || (a.acquiredAt ?? -Infinity) - (b.acquiredAt ?? -Infinity));
+  const total = part => {
+    const r = rows.filter(x => x.longTerm === part);
+    return { count: r.length, sats: r.reduce((n, x) => n + x.sats, 0), proceedsCents: r.reduce((n, x) => n + x.proceedsCents, 0),
+      basisCents: r.reduce((n, x) => n + x.basisCents, 0), gainCents: r.reduce((n, x) => n + x.gainCents, 0) };
+  };
+  return { rows, shortTerm: total(false), longTerm: total(true), notes, years: [...years].sort().reverse() };
+};
+const form8949Csv = (report, { year = null, generatedAtMs = Date.now() } = {}) => {
+  const cell = (v, guard) => {
+    let t = v == null ? '' : String(v);
+    if(guard && /^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    return '"' + t.replace(/"/g, '""') + '"';
+  };
+  const usd = c => (c < 0 ? '-' : '') + (Math.abs(c) / 100).toFixed(2);
+  const lines = [
+    [cell('Form 8949-style sales report: ' + (year ? year : 'all years')), cell('Generated (UTC): ' + fmtUtcStamp(generatedAtMs)),
+      cell('Short-term rows go on Part I, long-term on Part II. Pick the box (digital assets: G, H or I / J, K or L) from your Form 1099-DA. Review with a tax professional.')].join(','),
+    F8949_COLUMNS.map(c => cell(c)).join(','),
+  ];
+  for(const r of (report && report.rows) || []) {
+    lines.push([
+      cell(r.description), cell(r.dateAcquired), cell(r.dateSold), cell(usd(r.proceedsCents)), cell(usd(r.basisCents)),
+      cell(''), cell(''), cell(usd(r.gainCents)), cell(r.longTerm ? 'Long-term' : 'Short-term'), cell(r.wallet, true),
+      cell(r.sats), cell(r.lotType, true), cell(r.notes), cell(r.saleTxId, true),
+    ].join(','));
+  }
+  return lines.join('\r\n');
 };
 // USD per BTC to value a Reward at: its own price when one was entered, else that day's close.
 // Rewards are income at market value on receipt (and exported to CoinLedger that way), so they
@@ -8899,6 +9129,31 @@ function App() {
   const [syncUser, setSyncUser] = useState(null); // { email, name }
   const [lastSync, setLastSync] = useState(null);
   const syncDebounce = useRef(null);
+  // Encrypted Drive sync (see "Encrypted Drive sync" in the helper region). syncKeyRef is what
+  // the codec reads; syncKey mirrors it for rendering. syncLock is set when the Drive copy is
+  // encrypted and this device can't open it: { kdf } from the envelope, or {} when only the
+  // file's metadata said so. While it is set nothing is pulled into or pushed from this device.
+  const syncKeyRef = useRef(null);
+  if(syncKeyRef.current === null) {
+    try { syncKeyRef.current = normalizeSyncKey(JSON.parse(localStorage.getItem('btc-sync-key') || 'null')) || false; } catch { syncKeyRef.current = false; }
+  }
+  const [syncKey, setSyncKeyState] = useState(() => syncKeyRef.current || null);
+  const setSyncKey = useCallback((rec) => {
+    syncKeyRef.current = rec || false;
+    setSyncKeyState(rec || null);
+    if(rec) safeSetItem('btc-sync-key', JSON.stringify(rec)); else localStorage.removeItem('btc-sync-key');
+  }, []);
+  const [syncLock, setSyncLock] = useState(null);
+  // True while locked, or while encryption is being turned on or off: edits are still marked
+  // dirty, but nothing is pushed until it clears.
+  const syncHoldRef = useRef(false);
+  // Installed during render so it is in place before the launch reconcile (an effect) pulls.
+  GDriveSync.codec = GDriveSync.codec || {
+    encrypting: () => !!syncKeyRef.current,
+    encode: payload => encryptSyncPayload(payload, syncKeyRef.current),
+    decode: envelope => decryptSyncPayload(envelope, syncKeyRef.current),
+    onPlaintext: () => { syncKeyRef.current = false; window.dispatchEvent(new Event('satledger-sync-plaintext')); },
+  };
   const syncInitialized = useRef(false);
   const [btcPrice, setBtcPrice] = useState(null);
   const [historicalPrices, setHistoricalPrices] = useState(() => {
@@ -9096,6 +9351,14 @@ function App() {
         showToast('⚠ Google Drive sign-in expired. Your change is saved on this device — reconnect in Settings → Cloud Sync to sync it.', 9000);
         return;
       }
+      if(e && e.code === 'sync_locked') {
+        // Drive holds an encrypted copy this device can't write without the key. Retrying
+        // can't help; the dirty marker stays until the passphrase is entered.
+        pushAgainRef.current = false;
+        retryAttemptRef.current = 0;
+        handleSyncLocked(e);
+        return;
+      }
       if(e && e.code === 'drive_changed') {
         // A keepalive push can land without us ever seeing the response — the page was being
         // torn down. That leaves btc-drive-seen-mtime stale, so our OWN write looks foreign on
@@ -9109,7 +9372,11 @@ function App() {
             settlePush(payload);
             return true;
           }
-        } catch(verifyErr) { console.warn('Could not verify drive_changed:', verifyErr); }
+        } catch(verifyErr) {
+          // Another device encrypted the Drive copy since this one last saw it
+          if(verifyErr && verifyErr.code === 'sync_locked') { pushAgainRef.current = false; retryAttemptRef.current = 0; handleSyncLocked(verifyErr); return; }
+          console.warn('Could not verify drive_changed:', verifyErr);
+        }
         // Another device really did write since we last saw this file. Refuse to clobber it and
         // leave btc-pending-push set, so the conflict is surfaced instead of resolved silently.
         console.warn('Drive changed since last sync — push aborted rather than overwriting');
@@ -9141,6 +9408,7 @@ function App() {
     // and the conflict dialog, which keys off that marker, could never fire for it.
     pendingPushRef.current = payload;
     safeSetItem('btc-pending-push', payload.lastModified || new Date().toISOString());
+    if(syncHoldRef.current) return;
     // hasSession, not isSignedIn: the token expires after ~1h, and gating on its validity made
     // every later edit stop here while the UI still said Synced. push() → ensureToken()
     // refreshes silently, and a refused refresh surfaces as token_expired.
@@ -9156,7 +9424,7 @@ function App() {
   useEffect(() => {
     // urgent: the document may be torn down at any await from here on. See GDriveSync.push.
     const flush = () => {
-      if(!pendingPushRef.current) return;
+      if(!pendingPushRef.current || syncHoldRef.current) return;
       if(!GDriveSync.isSignedIn()) return;
       if(syncDebounce.current) { clearTimeout(syncDebounce.current); syncDebounce.current = null; }
       performDrivePush(pendingPushRef.current, { urgent: true });
@@ -9164,7 +9432,7 @@ function App() {
     // Coming back online, or back to the tab, is the natural moment to drain anything the
     // retry ladder gave up on — including an urgent push whose response never arrived.
     const resume = () => {
-      if(!pendingPushRef.current || !GDriveSync.hasSession()) return;
+      if(!pendingPushRef.current || !GDriveSync.hasSession() || syncHoldRef.current) return;
       if(retryTimerRef.current) return;
       retryAttemptRef.current = 0;
       performDrivePush(pendingPushRef.current);
@@ -9557,7 +9825,10 @@ function App() {
 
   // Push local state up immediately (no debounce) and record the resulting Drive revision.
   // Passes no expectedModifiedTime: the caller has already decided local wins.
-  const pushLocalToDrive = useCallback(async (successMessage) => {
+  // opts.expected: refuse (drive_changed) if Drive moved past that revision — used when
+  // turning encryption on or off, which must not overwrite another device's write.
+  // opts.allowPlaintext: the deliberate "stop encrypting" push.
+  const pushLocalToDrive = useCallback(async (successMessage, opts = {}) => {
     const settingsData = (() => { try { return JSON.parse(localStorage.getItem('btc-settings')||'{}'); } catch { return {}; } })();
     const mod = nextCommitStamp();
     await GDriveSync.push({
@@ -9566,7 +9837,7 @@ function App() {
       settings: settingsData,
       vault: vaultRef.current,
       lastModified: mod,
-    });
+    }, opts.expected || undefined, { allowPlaintext: !!opts.allowPlaintext });
     safeSetItem('btc-last-modified', mod);
     // This pushed the full current state, so anything still queued is superseded — and must
     // not fire later carrying an older stamp than the one just written.
@@ -9576,6 +9847,91 @@ function App() {
     localStorage.removeItem('btc-pending-push');
     if(successMessage) showToast(successMessage);
   }, []);
+
+  // The Drive copy is encrypted and this device can't open it. Nothing was read or written;
+  // the dirty marker (if any) stays, and Settings → Cloud Sync asks for the passphrase.
+  const handleSyncLocked = useCallback((e) => {
+    syncHoldRef.current = true;
+    setSyncLock({ kdf: (e && e.kdf) || null });
+    setSyncState('error');
+    showToast('🔒 Your Google Drive copy is encrypted. Enter your sync passphrase in Settings → Cloud Sync to sync this device.', 10000,
+      { label: 'Unlock', run: () => setTab('settings') });
+  }, []);
+  // Another device turned encryption off (a pull found plain content while this device had a key)
+  useEffect(() => {
+    const onPlain = () => {
+      setSyncKey(null);
+      showToast('Encryption of the Google Drive copy was turned off on another device. This device now syncs it unencrypted too.', 9000);
+    };
+    window.addEventListener('satledger-sync-plaintext', onPlain);
+    return () => window.removeEventListener('satledger-sync-plaintext', onPlain);
+  }, [setSyncKey]);
+
+  // Unlock: derive the key from the envelope's salt, prove it by opening the Drive copy, keep
+  // it, then reload so the ordinary launch reconcile (pull first, conflicts asked) runs with it.
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncPassForm, setSyncPassForm] = useState(null); // null | { pass, confirm, ack }
+  const [syncUnlockPass, setSyncUnlockPass] = useState('');
+  const unlockSync = useCallback(async (passphrase) => {
+    setSyncBusy(true);
+    try {
+      let kdf = syncLock && syncLock.kdf;
+      if(!kdf) {
+        // Locked by the file's metadata alone: read the envelope for its salt
+        try { await GDriveSync.pull(); } catch(e) { if(e && e.code === 'sync_locked' && e.kdf) kdf = e.kdf; else throw e; }
+      }
+      if(!kdf) { showToast('The Google Drive copy is not encrypted any more. Reloading to sync.'); syncHoldRef.current = false; location.reload(); return false; }
+      const rec = await makeSyncKey(passphrase, kdf);
+      const prev = syncKeyRef.current;
+      syncKeyRef.current = rec;
+      try { await GDriveSync.pull(); }
+      catch(e) {
+        syncKeyRef.current = prev;
+        if(e && e.code === 'sync_locked') { showToast('That passphrase does not open the Google Drive copy.', 6000); return false; }
+        throw e;
+      }
+      setSyncKey(rec);
+      showToast('Unlocked. Syncing with Google Drive…');
+      location.reload();
+      return true;
+    } catch(e) {
+      console.error('Unlock failed:', e);
+      showToast(e && e.code === 'sync_unreadable' ? 'The Google Drive copy was written by a newer version of SatLedger. Reload to update.' : 'Could not reach Google Drive. Try again shortly.', 7000);
+      return false;
+    } finally { setSyncBusy(false); }
+  }, [syncLock, setSyncKey]);
+  // Turning encryption on or off rewrites the Drive copy, so it waits for a clean state and
+  // refuses (drive_changed) to overwrite a write from another device it hasn't seen.
+  const changeSyncEncryption = useCallback(async (passphrase) => {
+    const on = passphrase != null;
+    if(localStorage.getItem('btc-pending-push') || pendingPushRef.current || syncHoldRef.current) {
+      showToast('Wait until this device has finished syncing, then try again.', 6000);
+      return false;
+    }
+    setSyncBusy(true);
+    syncHoldRef.current = true;
+    const prev = syncKeyRef.current;
+    try {
+      const rec = on ? await makeSyncKey(passphrase) : null;
+      syncKeyRef.current = rec || false;
+      setSyncState('syncing');
+      await pushLocalToDrive(null, { expected: localStorage.getItem('btc-drive-seen-mtime') || '', allowPlaintext: !on });
+      setSyncKey(rec);
+      setSyncState('synced'); setLastSync(new Date());
+      showToast(on ? 'The Google Drive copy is now encrypted. Other devices will ask for the passphrase once.' : 'The Google Drive copy is no longer encrypted.', 8000);
+      return true;
+    } catch(e) {
+      syncKeyRef.current = prev;
+      setSyncState('error');
+      showToast(e && e.code === 'drive_changed'
+        ? 'Google Drive was changed on another device. Reload to sync it first, then try again. Nothing was changed.'
+        : 'Could not update the Google Drive copy. Nothing was changed.', 8000);
+      return false;
+    } finally {
+      syncHoldRef.current = false;
+      setSyncBusy(false);
+    }
+  }, [pushLocalToDrive, setSyncKey]);
 
   // What actually differs between this device and Drive. The dialog used to report transaction
   // counts and nothing else, so a divergence confined to wallets, preferences, or the vault
@@ -9738,6 +10094,8 @@ function App() {
       setSyncState('synced');
       setLastSync(new Date());
     } catch(e) {
+      // Signed in, but Drive's copy is encrypted: stay connected and ask for the passphrase
+      if(e && e.code === 'sync_locked') { handleSyncLocked(e); return; }
       console.error('Sign-in error:', e);
       setSyncState('error');
       localStorage.removeItem('btc-sync-enabled');
@@ -9748,12 +10106,14 @@ function App() {
           ? 'The Google sign-in window was blocked. Click Sign in again.'
           : 'Sign-in failed');
     }
-  }, [transactions, wallets, vault, applyRemotePayload, pushLocalToDrive, resolveSyncConflict, refreshSyncUser]);
+  }, [transactions, wallets, vault, applyRemotePayload, pushLocalToDrive, resolveSyncConflict, refreshSyncUser, handleSyncLocked]);
 
   // btc-sync-user is kept: the signed-out card shows which account the data was last synced
   // with, which is exactly what someone with several Google accounts needs to reconnect.
   const handleSignOut = useCallback(() => {
     GDriveSync.signOut();
+    syncHoldRef.current = false;
+    setSyncLock(null);
     lockVault();
     setSyncState('disconnected');
     setLastSync(null);
@@ -9835,6 +10195,7 @@ function App() {
             setSyncState('disconnected');
           }
         } catch(e) {
+          if(e && e.code === 'sync_locked') { handleSyncLocked(e); return; }
           console.error('Auto-reconnect failed:', e);
           setSyncState('disconnected');
         }
@@ -10070,6 +10431,12 @@ function App() {
   }, [transactions, btcPrice, trackedHoldings, historicalPrices]);
 
   const rewardYears = useMemo(() => rewardIncomeByYear(transactions), [transactions]);
+  // Form 8949-style report per tax year, from the per-wallet lots. Only built on the Export tab.
+  const gainsYears = useMemo(() => {
+    if(tab !== 'export') return [];
+    const opts = { prices: historicalPrices, methodFor: w => lotMethodFor(wallets, w) };
+    return form8949Report(transactions, opts).years.map(year => ({ year, ...form8949Report(transactions, { ...opts, year }) }));
+  }, [tab, transactions, wallets, historicalPrices]);
 
   // ─── Lot record self-audit: saved records vs. a fresh replay (read-only) ─────
   const lotAudit = useMemo(() => lotRecordAudit(transactions, { prices: historicalPrices, methodFor: w => lotMethodFor(wallets, w) }),
@@ -10572,6 +10939,11 @@ function App() {
       },
     });
   };
+  const exportForm8949 = (year) => {
+    const report = form8949Report(transactionsRef.current, { prices: historicalPrices, methodFor: w => lotMethodFor(wallets, w), year });
+    downloadBlob(new Blob([form8949Csv(report, { year, generatedAtMs: Date.now() })], { type:'text/csv' }), `form-8949-${year || 'all'}-${todayLocal()}.csv`);
+    showToast(`Exported ${report.rows.length} sale row${report.rows.length === 1 ? '' : 's'}${year ? ' for ' + year : ''}`);
+  };
   const exportLotRecords = (year) => {
     const csv = lotRecordsCsv(transactionsRef.current, lotAudit, { year, generatedAtMs: Date.now() });
     downloadBlob(new Blob([csv], { type:'text/csv' }), `lot-records-${year || 'all'}-${todayLocal()}.csv`);
@@ -10906,7 +11278,7 @@ function App() {
             ) : (
               <button className={`sync-pill ${syncState}`} onClick={()=>setTab('settings')} title={syncUser?.email ? `Synced as ${syncUser.email}` : 'Sync status'}>
                 <div className={`sync-dot ${syncState==='synced'?'connected':syncState==='syncing'?'syncing':'error'}`}/>
-                <span className="desktop-only">{syncState==='syncing'?'Syncing…':syncState==='error'?'Sync error':'Synced'}</span>
+                <span className="desktop-only">{syncState==='syncing'?'Syncing…':syncLock?'Sync locked':syncState==='error'?'Sync error':'Synced'}</span>
               </button>
             )}
             {btcPrice && (() => {
@@ -12110,6 +12482,39 @@ function App() {
             </div>
             )}
 
+            {/* Capital gains: Form 8949-style report */}
+            {gainsYears.length > 0 && (
+            <div className="card" data-gains-years>
+              <div className="card-header"><div className="card-title">Capital Gains — Form 8949</div></div>
+              <div className="card-body">
+                <p style={{fontSize:'.8125rem',color:'var(--text-secondary)',lineHeight:1.6,marginBottom:'.75rem'}}>
+                  Every sale, broken into the lots it closed, using each wallet's lot method (the Harvest view's lots, not the Dashboard's average cost). Short-term rows go on Part I and long-term on Part II; for digital assets, pick box G, H or I (J, K or L) from your Form 1099-DA. Dates are UTC. Transfers between your wallets are never sales. A starting point for you or your tax preparer, not tax advice.
+                </p>
+                {gainsYears.map(y => {
+                  const n = y.notes;
+                  const gain = c => <span style={{color: c < 0 ? 'var(--red)' : c > 0 ? 'var(--green)' : 'inherit'}}>{fmtUSD(c/100)}</span>;
+                  return (
+                  <div key={y.year} className="audit-row" data-gains-year={y.year}>
+                    <div style={{flex:1}}>
+                      <strong>{y.year}</strong>
+                      <div style={{fontSize:'.75rem',color:'var(--text-secondary)',marginTop:'.125rem',lineHeight:1.6}}>
+                        <span className="mkt-private">Short-term: {gain(y.shortTerm.gainCents)} on {fmtUSD(y.shortTerm.proceedsCents/100)} proceeds ({y.shortTerm.count} row{y.shortTerm.count===1?'':'s'})</span>
+                        <br/><span className="mkt-private">Long-term: {gain(y.longTerm.gainCents)} on {fmtUSD(y.longTerm.proceedsCents/100)} proceeds ({y.longTerm.count} row{y.longTerm.count===1?'':'s'})</span>
+                        {n.shortfallRows > 0 && <div style={{color:'#d97706'}}>⚠ {n.shortfallRows} sale{n.shortfallRows===1?' took':'s took'} more than the wallet's recorded lots; that part has no basis or acquisition date. An earlier purchase or transfer is probably missing.</div>}
+                        {n.noBasisRows > 0 && <div style={{color:'#d97706'}}>⚠ {n.noBasisRows} row{n.noBasisRows===1?' has':'s have'} no cost basis on record (coins received from outside, or excluded rows), reported at $0 basis</div>}
+                        {n.estimatedRows > 0 && <div>{n.estimatedRows} row{n.estimatedRows===1?' uses':'s use'} an estimated reward basis</div>}
+                        {n.excludedSales > 0 && <div>{n.excludedSales} sale{n.excludedSales===1?'':'s'} excluded from stats {n.excludedSales===1?'is':'are'} not included</div>}
+                        {(n.feeDisposals > 0 || n.sentOut > 0) && <div>Not included: {[n.feeDisposals > 0 && `${n.feeDisposals} network fee${n.feeDisposals===1?'':'s'} paid in BTC`, n.sentOut > 0 && `${n.sentOut} send${n.sentOut===1?'':'s'} to an outside address`].filter(Boolean).join(', ')}. Ask your tax preparer whether they count as disposals.</div>}
+                      </div>
+                    </div>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={()=>exportForm8949(y.year)} style={{display:'inline-flex',alignItems:'center',gap:'.375rem'}}>{Icon.Download({width:12,height:12})} CSV</button>
+                  </div>
+                  );
+                })}
+              </div>
+            </div>
+            )}
+
             {/* Tax Export */}
             <div className="card">
               <div className="card-header"><div className="card-title">Tax Export — CoinLedger</div></div>
@@ -12188,7 +12593,7 @@ function App() {
                 {syncState!=='disconnected' && (
                   <div className={`sync-pill ${syncState}`}>
                     <div className={`sync-dot ${syncState==='synced'?'connected':syncState==='syncing'?'syncing':'error'}`}/>
-                    {syncState==='syncing'?'Syncing…':syncState==='error'?'Error':'Connected'}
+                    {syncState==='syncing'?'Syncing…':syncLock?'Locked':syncState==='error'?'Error':'Connected'}
                   </div>
                 )}
               </div>
@@ -12236,7 +12641,7 @@ function App() {
                             try {
                               await pushLocalToDrive('Pushed to Google Drive');
                               setSyncState('synced'); setLastSync(new Date());
-                            } catch { setSyncState('error'); showToast('Push failed'); }
+                            } catch(e) { if(e && e.code === 'sync_locked') { handleSyncLocked(e); return; } setSyncState('error'); showToast('Push failed'); }
                           },
                         });
                       }} style={{display:'inline-flex',alignItems:'center',gap:'.375rem'}}>
@@ -12248,7 +12653,7 @@ function App() {
                         setSyncState('syncing');
                         let remote;
                         try { remote = await GDriveSync.pull(); }
-                        catch { setSyncState('error'); showToast('Pull failed'); return; }
+                        catch(e) { if(e && e.code === 'sync_locked') { handleSyncLocked(e); return; } setSyncState('error'); showToast('Pull failed'); return; }
                         if(!remote || !(Array.isArray(remote.transactions) || remote.vault)) {
                           setSyncState('synced'); showToast('No remote data found'); return;
                         }
@@ -12274,6 +12679,70 @@ function App() {
                       <button className="btn btn-secondary btn-sm" onClick={handleSignOut} style={{display:'inline-flex',alignItems:'center',gap:'.375rem',color:'var(--red)'}}>
                         {Icon.LogOut({width:12,height:12})} Disconnect
                       </button>
+                    </div>
+
+                    {/* End-to-end encryption of the Drive copy */}
+                    <div data-sync-encryption={syncLock ? 'locked' : syncKey ? 'on' : 'off'} style={{borderTop:'1px solid var(--border-color)',marginTop:'1.25rem',paddingTop:'1.25rem'}}>
+                      {syncLock ? (
+                        <form onSubmit={async e => { e.preventDefault(); if(await unlockSync(syncUnlockPass)) setSyncUnlockPass(''); }}>
+                          <div style={{fontSize:'.9375rem',fontWeight:600,marginBottom:'.25rem',display:'flex',alignItems:'center',gap:'.375rem'}}>{Icon.Lock({width:14,height:14})} Your Google Drive copy is encrypted</div>
+                          <div style={{fontSize:'.8125rem',color:'var(--text-secondary)',lineHeight:1.6,marginBottom:'.75rem'}}>
+                            Enter the sync passphrase set on your other device. Until then this device neither reads nor writes the Drive copy; anything you change here stays here and syncs after you unlock.
+                          </div>
+                          <div style={{display:'flex',gap:'.5rem',flexWrap:'wrap'}}>
+                            <label htmlFor="sync-unlock-pass" className="sr-only">Sync passphrase</label>
+                            <input id="sync-unlock-pass" type="password" className="form-input" autoComplete="current-password" value={syncUnlockPass} onChange={e=>setSyncUnlockPass(e.target.value)} placeholder="Sync passphrase" style={{flex:'1 1 220px'}} />
+                            <button type="submit" className="btn btn-primary" disabled={syncBusy || !syncUnlockPass}>{syncBusy ? 'Unlocking…' : 'Unlock'}</button>
+                          </div>
+                        </form>
+                      ) : syncKey ? (
+                        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:'1rem',flexWrap:'wrap'}}>
+                          <div style={{flex:'1 1 260px'}}>
+                            <div style={{fontSize:'.9375rem',fontWeight:600,display:'flex',alignItems:'center',gap:'.375rem'}}>{Icon.Lock({width:14,height:14})} Drive copy encrypted</div>
+                            <div style={{fontSize:'.8125rem',color:'var(--text-secondary)',lineHeight:1.6}}>Google stores only ciphertext (AES-256-GCM). This device remembers the key; each other device asks for the passphrase once.</div>
+                          </div>
+                          <button type="button" className="btn btn-secondary btn-sm" disabled={syncBusy} onClick={() => setConfirmDialog({
+                            title: 'Stop encrypting the Drive copy',
+                            message: 'Google Drive will hold your ledger unencrypted again, readable by Google. Your other devices follow automatically the next time they sync.',
+                            confirmLabel: 'Stop encrypting',
+                            danger: true,
+                            onConfirm: async () => { setConfirmDialog(null); await changeSyncEncryption(null); },
+                          })}>Turn off…</button>
+                        </div>
+                      ) : syncPassForm ? (
+                        <form onSubmit={async e => {
+                          e.preventDefault();
+                          if(await changeSyncEncryption(syncPassForm.pass)) setSyncPassForm(null);
+                        }}>
+                          <div style={{fontSize:'.9375rem',fontWeight:600,marginBottom:'.25rem'}}>Encrypt the Drive copy</div>
+                          <div style={{fontSize:'.8125rem',color:'var(--text-secondary)',lineHeight:1.6,marginBottom:'.75rem'}}>
+                            Choose a passphrase you don't use anywhere else. Every device that syncs needs it once. Reload SatLedger on your other devices first, so none of them is still running an older version. Copies Google kept from before (Drive keeps earlier revisions for a while) stay unencrypted until they expire.
+                          </div>
+                          <div style={{display:'grid',gap:'.5rem',maxWidth:420}}>
+                            <label htmlFor="sync-new-pass" className="form-label">Sync passphrase (at least 10 characters)</label>
+                            <input id="sync-new-pass" type="password" className="form-input" autoComplete="new-password" value={syncPassForm.pass} onChange={e=>setSyncPassForm(f=>({...f, pass:e.target.value}))} />
+                            <label htmlFor="sync-new-pass2" className="form-label">Type it again</label>
+                            <input id="sync-new-pass2" type="password" className="form-input" autoComplete="new-password" value={syncPassForm.confirm} onChange={e=>setSyncPassForm(f=>({...f, confirm:e.target.value}))} />
+                            {syncPassForm.confirm && syncPassForm.pass !== syncPassForm.confirm && <div style={{fontSize:'.75rem',color:'var(--red)'}}>The passphrases don't match.</div>}
+                            <label style={{display:'flex',gap:'.5rem',alignItems:'flex-start',fontSize:'.8125rem',color:'var(--text-secondary)',lineHeight:1.5}}>
+                              <input type="checkbox" checked={syncPassForm.ack} onChange={e=>setSyncPassForm(f=>({...f, ack:e.target.checked}))} style={{marginTop:'.2rem'}} />
+                              <span>I understand that if I forget it, the Drive copy can't be read by anyone. Each device keeps its own data, and backups are unaffected.</span>
+                            </label>
+                            <div style={{display:'flex',gap:'.5rem'}}>
+                              <button type="submit" className="btn btn-primary" disabled={syncBusy || syncPassForm.pass.length < 10 || syncPassForm.pass !== syncPassForm.confirm || !syncPassForm.ack}>{syncBusy ? 'Encrypting…' : 'Encrypt Drive copy'}</button>
+                              <button type="button" className="btn btn-secondary" onClick={()=>setSyncPassForm(null)}>Cancel</button>
+                            </div>
+                          </div>
+                        </form>
+                      ) : (
+                        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:'1rem',flexWrap:'wrap'}}>
+                          <div style={{flex:'1 1 260px'}}>
+                            <div style={{fontSize:'.9375rem',fontWeight:600}}>Drive copy not encrypted</div>
+                            <div style={{fontSize:'.8125rem',color:'var(--text-secondary)',lineHeight:1.6}}>Only this app can open its Drive folder, but Google can read your transactions and wallets. Encrypt them with a passphrase only you know. The vault is always encrypted.</div>
+                          </div>
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={()=>setSyncPassForm({ pass:'', confirm:'', ack:false })}>Encrypt…</button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
